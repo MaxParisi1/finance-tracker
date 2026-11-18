@@ -387,12 +387,15 @@ def _es_aviso_expensas(email: dict) -> bool:
     alcanzaba con que el mail trajera el logo, y después el parser no encontraba
     ningún href y alertaba como si el formato se hubiera roto.
 
-    Se exige entonces lo mismo que el parser necesita —un href al bucket— o que el
-    asunto hable de expensas ("EXPENSA JULIO 2026"). Son dos señales independientes:
-    si el bucket cambia de dominio, el asunto sigue salvando el mail, y viceversa.
+    Tampoco alcanza un href al bucket: la plataforma sirve desde ahí CUALQUIER
+    adjunto ("Primero Cobro de Edificar Seguros" traía la liquidación del seguro),
+    así que un link solo dice "trae un PDF", no "es una expensa".
+
+    La señal es el asunto: todos los avisos de expensas son "EXPENSA <MES> <AÑO>".
+    Si algún mes cambiara y el mail se descartara, no se pierde en silencio: el
+    repaso semanal de recordatorios reclama la factura del consorcio que falta.
+    Con el asunto correcto y sin links, el parser sí alerta: el formato cambió.
     """
-    if _urls_pdf_expensas(email.get("html", "")):
-        return True
     return "expensa" in email.get("subject", "").lower()
 
 

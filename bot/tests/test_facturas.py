@@ -579,3 +579,28 @@ def test_expensas_reales_siguen_pasando_el_filtro():
     with pytest.raises(FacturaIncompleta) as exc:
         parsear_email(cargar("consorcio_gallo"))
     assert exc.value.pdf_urls, "tienen que salir los links a los PDFs"
+
+
+@pytest.mark.unit
+def test_adjunto_del_consorcio_que_no_es_expensa():
+    """
+    Bug real: "Primero Cobro de Edificar Seguros" (17/11/2026) trae un PDF adjunto,
+    la liquidación del seguro, y la plataforma de la administración sirve TODO
+    adjunto desde el mismo bucket S3 que las expensas. El href al bucket alcanzaba
+    para pasar el filtro, el PDF no tenía la fila de la unidad y el bot alertaba
+    "No pude leer el PDF de expensas", dejando el mail sin leer para siempre.
+
+    Un link al bucket solo dice "trae un adjunto", no "es una expensa". La señal
+    es el asunto: todos los avisos de expensas desde julio son "EXPENSA <MES> <AÑO>".
+    """
+    with pytest.raises(FacturaIrrelevante):
+        parsear_email(cargar("consorcio_gallo_adjunto"))
+
+
+@pytest.mark.unit
+def test_expensa_sin_links_falla_ruidosamente():
+    """Si el asunto dice expensa pero no hay PDFs, el formato cambió: se avisa."""
+    email = cargar("consorcio_gallo")
+    email["html"] = "<p>Se adjunta expensa del mes.</p>"
+    with pytest.raises(FacturaNoParseable):
+        parsear_email(email)

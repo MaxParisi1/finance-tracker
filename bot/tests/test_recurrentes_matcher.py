@@ -235,3 +235,23 @@ def test_el_vinculo_automatico_no_aprende_alias():
 
     confirmar.assert_called_once()
     assert confirmar.call_args.kwargs["guardar_alias"] is False
+
+
+@pytest.mark.unit
+def test_sugerir_acepta_un_fijo_en_otra_moneda_si_el_nombre_alcanza():
+    """
+    Bug real: YouTube Premium es un fijo en pesos (así llega el aviso de Visa) y
+    el resumen lo cobra en dólares: el filtro de moneda lo descartaba siempre.
+    """
+    from unittest.mock import patch as _patch
+    from bot.tools import recurrentes_matcher as m
+    yt = {"id": "rec-yt", "descripcion": "Youtube Premium", "monto_original": 4499.0, "moneda": "ARS",
+          "dia_del_mes": None, "proximo_vencimiento": "2026-12-14", "frecuencia": "mensual"}
+    with _patch.object(m.queries, "obtener_recurrentes_activos", return_value=[yt]), \
+         _patch.object(m.queries, "obtener_aliases_recurrentes", return_value={"google youtubepremium": "rec-yt"}):
+        rec = m.sugerir_recurrente({"comercio": "GOOGLE *YouTubeP", "monto_original": 2.94,
+                                    "moneda": "USD", "fecha": "2026-11-14"})
+        nada = m.sugerir_recurrente({"comercio": "STEAM GAMES", "monto_original": 2.94,
+                                     "moneda": "USD", "fecha": "2026-11-14"})
+    assert rec and rec["id"] == "rec-yt"
+    assert nada is None

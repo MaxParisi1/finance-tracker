@@ -23,11 +23,13 @@ from datetime import datetime, timezone
 from bot.db import queries
 from bot.tools import recurrentes_matcher as matcher
 from bot.tools.conciliacion_resumen import (
-    _PERCEPCION_RE, FALTA, IMPUESTO, conciliar, es_candidato, ventana_de_busqueda,
+    _PERCEPCION_RE, FALTA, IMPUESTO, OTRA_MONEDA, conciliar, es_candidato, limpiar_descripcion,
+    ventana_de_busqueda,
 )
 from bot.tools.gastos import guardar_gasto, historial_comercio
 from bot.tools.resumen_bbva import ResumenInvalido, leer_resumen
 from bot.tools.tarjetas import nombre_tarjeta
+from bot.tools.tipo_cambio import convertir_usd_a_ars, obtener_tipo_cambio
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +73,7 @@ def procesar_resumen(fila: dict) -> None:
     sufijo = tarjeta["sufijo"]
     desde, hasta = ventana_de_busqueda(resumen)
     gastos = [g for g in queries.gastos_entre(desde.isoformat(), hasta.isoformat()) if es_candidato(g, sufijo)]
-    conciliacion = conciliar(resumen, gastos, sufijo)
+    conciliacion = conciliar(resumen, gastos, sufijo, dolar=_dolar_oficial())
 
     filas = []
     for orden, r in enumerate(conciliacion.resultados):
@@ -109,6 +111,23 @@ def procesar_resumen(fila: dict) -> None:
     )
 
 
+def _dolar_oficial() -> float | None:
+    """Sin cotización se concilia igual; solo no se cruzan dólares con pesos."""
+    try:
+        return float(obtener_tipo_cambio("oficial")["valor"])
+    except Exception:
+        logger.exception("No pude obtener el dólar oficial para conciliar")
+        return None
+
+
+def _datos_para_matcher(descripcion: str, monto, moneda: str, fecha: str) -> dict:
+    """El comercio va sin códigos variables: con eso se busca y con eso se aprende el alias."""
+    return {
+        "comercio": limpiar_descripcion(descripcion), "monto_original": float(monto),
+        "moneda": moneda, "fecha": fecha,
+    }
+
+
 def _sugerencias(m) -> dict:
     """
     Recurrente por alias/fuzzy y categoría, sin LLM.
@@ -118,10 +137,7 @@ def _sugerencias(m) -> dict:
     ("MAPFRE SEGUROS0411417538070-004-000" sugería "Hogar" en vez de la
     "Transporte" del fijo de Mapfre).
     """
-    rec = matcher.sugerir_recurrente({
-        "comercio": m.descripcion, "monto_original": float(m.monto),
-        "moneda": m.moneda, "fecha": m.fecha.isoformat(),
-    })
+    rec = matcher.sugerir_recurrente(_datos_para_matcher(m.descripcion, m.monto, m.moneda, m.fecha.isoformat()))
     if rec:
         return {"recurrente_id": rec["id"], "categoria_sugerida": rec.get("categoria")}
     try:
@@ -187,18 +203,55 @@ def cargar_movimiento(mov: dict) -> None:
             # "GOOGLE *YouTubeP P1p8Hdgx" y el fuzzy no llegaba al umbral.
             # Lo que solo aceptó de la sugerencia no se aprende: un fuzzy
             # equivocado se repetiría para siempre.
-            sugerido = matcher.sugerir_recurrente({
-                "comercio": mov["descripcion"], "monto_original": float(mov["monto"]),
-                "moneda": moneda, "fecha": mov["fecha"],
-            })
+            datos = _datos_para_matcher(mov["descripcion"], mov["monto"], moneda, mov["fecha"])
+            sugerido = matcher.sugerir_recurrente(datos)
             elegido_a_mano = not sugerido or sugerido["id"] != rec["id"]
             matcher.confirmar_vinculacion(
-                gasto["id"], rec, comercio=mov["descripcion"], guardar_alias=elegido_a_mano,
+                gasto["id"], rec, comercio=datos["comercio"], guardar_alias=elegido_a_mano,
                 confirmado_usuario=elegido_a_mano, nuevo_monto=float(mov["monto"]), fecha_pago=fecha,
+                moneda=moneda,
             )
 
     queries.actualizar_movimiento_resumen(mov["id"], {"estado": "cargado", "gasto_id": gasto["id"]})
     logger.info("Movimiento %s cargado como gasto %s", mov["id"], gasto["id"])
+
+
+def corregir_moneda(mov: dict) -> None:
+    """
+    Pasa a dólares un gasto que el aviso registró en pesos y el resumen cobra en
+    dólares (lo que se paga es lo del resumen). No crea otro gasto: corrige el
+    que ya estaba, que conserva su fijo y su categoría.
+
+    Idempotente: si el gasto ya quedó en la moneda y el monto del resumen, solo
+    se marca el movimiento.
+    """
+    gasto = queries.obtener_gasto_por_id(mov["gasto_id"]) if mov.get("gasto_id") else None
+    if gasto is None:
+        queries.actualizar_movimiento_resumen(mov["id"], {"estado": FALTA, "gasto_id": None})
+        logger.warning("Movimiento %s: el gasto a corregir ya no existe, vuelve a 'falta'", mov["id"])
+        return
+    if mov["moneda"] != "USD":
+        queries.actualizar_movimiento_resumen(mov["id"], {"estado": OTRA_MONEDA})
+        logger.warning("Movimiento %s: solo se corrigen consumos en dólares", mov["id"])
+        return
+
+    monto = float(mov["monto"])
+    ya_corregido = (gasto.get("moneda") or "ARS").upper() == "USD" and round(float(gasto["monto_original"]), 2) == monto
+    if not ya_corregido:
+        conversion = convertir_usd_a_ars(monto)
+        cierre = mov["resumenes_tarjeta"]["cierre"]
+        nota = f"Corregido con el resumen con cierre {cierre}: el aviso lo registró como $ {gasto['monto_original']}"
+        queries.actualizar_gasto(gasto["id"], {
+            "monto_original": monto,
+            "moneda": "USD",
+            "medio_pago": "credito_usd",
+            "monto_ars": conversion["monto_ars"],
+            "tipo_cambio": conversion["tipo_cambio"],
+            "tipo_cambio_tipo": conversion["tipo_cambio_tipo"],
+            "notas": f"{gasto.get('notas') or ''}\n{nota}".strip(),
+        })
+    queries.actualizar_movimiento_resumen(mov["id"], {"estado": "coincide"})
+    logger.info("Movimiento %s: gasto %s corregido a USD %s", mov["id"], gasto["id"], monto)
 
 
 def cargar_impuestos(filas: list[dict]) -> None:
@@ -284,6 +337,11 @@ def _es_bonificacion(mov: dict) -> bool:
     return mov["seccion"] == "consumo" and float(mov["monto"]) < 0 and mov["descripcion"].upper().startswith("BONIF")
 
 
+def _es_correccion(mov: dict) -> bool:
+    """Un consumo elegido que ya tiene gasto: es uno registrado en otra moneda (ver `corregir_moneda`)."""
+    return mov["seccion"] == "consumo" and float(mov["monto"]) > 0 and bool(mov.get("gasto_id"))
+
+
 def procesar_ciclo() -> bool:
     """Devuelve True si quedó algún movimiento 'a_cargar' por un error: hay que reintentar pronto."""
     fallo = False
@@ -319,7 +377,10 @@ def procesar_ciclo() -> bool:
         if _es_impuesto_agrupable(mov) or _es_bonificacion(mov):
             continue
         try:
-            cargar_movimiento(mov)
+            if _es_correccion(mov):
+                corregir_moneda(mov)
+            else:
+                cargar_movimiento(mov)
         except Exception:
             logger.exception("Error cargando el movimiento %s", mov["id"])
             fallo = True

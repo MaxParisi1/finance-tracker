@@ -58,7 +58,9 @@ def _normalizar(text: str) -> str:
 # Filtros duros
 # ──────────────────────────────────────────────
 
-def _motivo_rechazo(gasto: dict, rec: dict, *, es_alias: bool = False) -> str | None:
+def _motivo_rechazo(
+    gasto: dict, rec: dict, *, es_alias: bool = False, otra_moneda: bool = False,
+) -> str | None:
     """
     Devuelve None si el recurrente es candidato viable, o un string con el
     motivo del descarte (para logging/observabilidad).
@@ -68,13 +70,18 @@ def _motivo_rechazo(gasto: dict, rec: dict, *, es_alias: bool = False) -> str | 
 
     Los fijos "sin día fija" (dia_del_mes NULL) no tienen vencimiento real, así que
     se ignora la ventana de fecha y se matchea por moneda + monto + nombre.
+
+    Con `otra_moneda` un recurrente en otra moneda sigue siendo candidato, sin
+    comparar montos (no hay cómo); el nombre tiene que alcanzar solo.
     """
     mon_g = (gasto.get('moneda') or 'ARS').upper()
     mon_r = (rec.get('moneda') or 'ARS').upper()
-    if mon_g != mon_r:
+    if mon_g != mon_r and not otra_moneda:
         return f"moneda {mon_g}!={mon_r}"
 
     if es_alias:
+        return None
+    if mon_g != mon_r:
         return None
 
     try:
@@ -202,12 +209,19 @@ def sugerir_recurrente(gasto: dict) -> dict | None:
     El recurrente al que probablemente corresponde un gasto, sin LLM: solo
     alias confirmado o fuzzy alto. Es una sugerencia para la conciliación del
     resumen; vincular lo decide el usuario.
+
+    Acepta un recurrente en otra moneda: caso real, YouTube Premium es un fijo
+    en pesos (así llega el aviso de Visa) y el resumen lo cobra en dólares.
+    Primero se busca en la misma moneda, así un fijo en pesos no le gana a uno
+    en dólares del mismo comercio.
     """
     candidato = _buscar_candidato(gasto, con_llm=False)
+    if candidato is None:
+        candidato = _buscar_candidato(gasto, con_llm=False, otra_moneda=True)
     return candidato.recurrente if candidato else None
 
 
-def _buscar_candidato(gasto: dict, con_llm: bool = True) -> CandidatoMatch | None:
+def _buscar_candidato(gasto: dict, con_llm: bool = True, otra_moneda: bool = False) -> CandidatoMatch | None:
     recurrentes = queries.obtener_recurrentes_activos()
     if not recurrentes:
         logger.info("Match recurrente: no hay recurrentes activos")
@@ -230,7 +244,7 @@ def _buscar_candidato(gasto: dict, con_llm: bool = True) -> CandidatoMatch | Non
         if rec is None:
             logger.info("  alias '%s' apunta a recurrente %s inactivo/eliminado", comercio_norm, rec_id)
         else:
-            motivo = _motivo_rechazo(gasto, rec, es_alias=True)
+            motivo = _motivo_rechazo(gasto, rec, es_alias=True, otra_moneda=otra_moneda)
             if motivo is None:
                 logger.info("  → alias exacto → recurrente %s (%s)", rec_id, rec.get('descripcion'))
                 return CandidatoMatch(recurrente=rec, confianza=1.0, metodo='alias')
@@ -239,7 +253,7 @@ def _buscar_candidato(gasto: dict, con_llm: bool = True) -> CandidatoMatch | Non
     # Candidatos que pasan filtros duros (logueando cada descarte)
     candidatos: list[dict] = []
     for r in recurrentes:
-        motivo = _motivo_rechazo(gasto, r)
+        motivo = _motivo_rechazo(gasto, r, otra_moneda=otra_moneda)
         if motivo is None:
             candidatos.append(r)
         else:
@@ -302,14 +316,19 @@ def confirmar_vinculacion(
     confirmado_usuario: bool = False,
     nuevo_monto: float | None = None,
     fecha_pago: str | None = None,
+    moneda: str | None = None,
 ) -> None:
     """
     Vincula el gasto al recurrente, actualiza su monto esperado al último
     observado y avanza proximo_vencimiento (anclado a la fecha del pago).
+
+    Un pago en otra moneda que el recurrente no le toca el monto: los US$ 3 de
+    YouTube no son $3 del fijo en pesos.
     """
     queries.vincular_gasto_recurrente(gasto_id, rec['id'])
 
-    if nuevo_monto is not None:
+    misma_moneda = moneda is None or moneda.upper() == (rec.get('moneda') or 'ARS').upper()
+    if nuevo_monto is not None and misma_moneda:
         try:
             queries.actualizar_monto_recurrente(rec['id'], float(nuevo_monto))
         except (ValueError, TypeError):

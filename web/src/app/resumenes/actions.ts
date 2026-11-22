@@ -61,7 +61,8 @@ export async function cargarMovimientosAction(
   if (items.length === 0) return { error: 'No elegiste ningún movimiento.' }
 
   const supabase = getSupabaseServer()
-  // Una bonificación no lleva categoría: se resta del gasto de su consumo.
+  // Una bonificación no lleva categoría: se resta del gasto de su consumo. Un
+  // consumo registrado en otra moneda tampoco: se corrige el gasto que ya estaba.
   const { data: filas, error: errFilas } = await supabase
     .from('resumen_movimientos')
     .select('id, estado')
@@ -69,7 +70,8 @@ export async function cargarMovimientosAction(
     .in('id', items.map(i => i.id))
   if (errFilas) return { error: errFilas.message }
   const estado = new Map((filas ?? []).map(f => [f.id, f.estado as string]))
-  if (items.some(i => !i.categoria && estado.get(i.id) !== 'bonificacion')) {
+  const sinCategoriaOk = new Set(['bonificacion', 'otra_moneda'])
+  if (items.some(i => !i.categoria && !sinCategoriaOk.has(estado.get(i.id) ?? ''))) {
     return { error: 'Todos los movimientos a cargar necesitan categoría.' }
   }
 
@@ -83,7 +85,7 @@ export async function cargarMovimientosAction(
       })
       .eq('id', item.id)
       .eq('resumen_id', resumenId)
-      .in('estado', ['falta', 'impuesto', 'percepcion', 'bonificacion', 'descartado'])
+      .in('estado', ['falta', 'impuesto', 'percepcion', 'bonificacion', 'otra_moneda', 'descartado'])
     if (error) return { error: error.message }
   }
   revalidatePath(`/resumenes/${resumenId}`)
@@ -97,6 +99,16 @@ export async function descartarMovimientosAction(
 ): Promise<{ ok: true } | { error: string }> {
   exigirSesion()
   const supabase = getSupabaseServer()
+  // Descartar la corrección de moneda deja el gasto como estaba: ya está
+  // registrado, así que pasa a "Ya registrados" y no a "Descartado" (que
+  // permitiría cargarlo de nuevo como un gasto aparte).
+  const corr = await supabase
+    .from('resumen_movimientos')
+    .update({ estado: 'coincide' })
+    .in('id', ids)
+    .eq('resumen_id', resumenId)
+    .eq('estado', 'otra_moneda')
+  if (corr.error) return { error: corr.error.message }
   const { error } = await supabase
     .from('resumen_movimientos')
     .update({ estado: 'descartado' })

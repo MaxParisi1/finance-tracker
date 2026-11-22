@@ -20,7 +20,7 @@ interface Props {
 }
 
 const CATEGORIA_IMPUESTOS = 'Impuestos y comisiones'
-const A_REVISAR = new Set(['falta', 'impuesto', 'percepcion', 'bonificacion', 'descartado'])
+const A_REVISAR = new Set(['falta', 'impuesto', 'percepcion', 'bonificacion', 'otra_moneda', 'descartado'])
 
 function monto(valor: number, moneda: string): string {
   const n = new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(valor)
@@ -39,7 +39,7 @@ interface Fila {
   nota?: string
   monto: number
   moneda: string
-  tipo: 'consumo' | 'impuestos' | 'percepcion' | 'bonificacion'
+  tipo: 'consumo' | 'impuestos' | 'percepcion' | 'bonificacion' | 'correccion'
   marcada: boolean
   categoria: string
   recurrente: string
@@ -92,6 +92,16 @@ function armarFilas(movimientos: MovimientoResumen[]): Fila[] {
           ? `Se resta de ${origen.comercio ?? 'su consumo'}: ${monto(origen.monto_original, m.moneda)} → ${monto(origen.monto_original + m.monto, m.moneda)}`
           : `Se resta de ${consumo?.descripcion ?? 'su consumo'} cuando lo cargues.`,
       })
+    } else if (m.estado === 'otra_moneda') {
+      // El aviso lo registró en pesos y la tarjeta lo cobra en dólares: se
+      // corrige el gasto que ya estaba, no se crea otro.
+      const g = m.gasto
+      filas.push({
+        ...base, tipo: 'correccion', marcada: true, categoria: '',
+        detalle: `${fecha} · Registrado en pesos`,
+        nota: `Está registrado como ${g ? `${monto(g.monto_original, 'ARS')} (${g.comercio ?? 'sin comercio'}, ${formatDate(g.fecha)})` : 'un gasto en pesos'}. `
+          + `Se corrige a ${monto(m.monto, m.moneda)}, que es lo que cobra la tarjeta. Si lo descartás, queda como está.`,
+      })
     } else {
       filas.push({
         ...base, tipo: 'consumo',
@@ -131,7 +141,7 @@ export default function ConciliacionView({ resumen, movimientos, categorias, rec
   }, [esperando, router])
 
   const elegidas = filas.filter(f => marcadas.has(f.clave))
-  const sinCategoria = elegidas.filter(f => f.tipo !== 'bonificacion' && !categoria[f.clave])
+  const sinCategoria = elegidas.filter(f => f.tipo !== 'bonificacion' && f.tipo !== 'correccion' && !categoria[f.clave])
 
   function alternar(clave: string) {
     setMarcadas(prev => {
@@ -146,7 +156,7 @@ export default function ConciliacionView({ resumen, movimientos, categorias, rec
     startTransition(async () => {
       const items = elegidas.flatMap(f => f.ids.map(id => ({
         id,
-        categoria: f.tipo === 'bonificacion' ? '' : categoria[f.clave],
+        categoria: f.tipo === 'bonificacion' || f.tipo === 'correccion' ? '' : categoria[f.clave],
         recurrente_id: recurrente[f.clave] || null,
       })))
       const r = await cargarMovimientosAction(resumen.id, items)
@@ -262,7 +272,7 @@ export default function ConciliacionView({ resumen, movimientos, categorias, rec
                       <span className="tabular-nums font-medium text-foreground md:w-32 md:text-right">
                         {monto(f.monto, f.moneda)}
                       </span>
-                      {f.tipo !== 'bonificacion' && (
+                      {f.tipo !== 'bonificacion' && f.tipo !== 'correccion' && (
                         <select
                           aria-label="Categoría"
                           value={categoria[f.clave]}

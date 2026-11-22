@@ -40,6 +40,13 @@ REINTEGRO = "reintegro"            # CR.RG 5617 y otros créditos que no son pag
 PAGO = "pago"                      # pagos del resumen anterior: no son gastos
 CUOTA_REGISTRADA = "cuota_registrada"  # cuota de una compra que se registró por el total
 BONIFICACION = "bonificacion"      # descuento sobre un consumo del mismo resumen (mismo cupón)
+OTRA_MONEDA = "otra_moneda"        # registrado en pesos, el resumen lo cobra en dólares
+
+# Un consumo en dólares registrado en pesos: el cambio implícito tiene que
+# quedar cerca del oficial, y el nombre tiene que parecerse (el monto no es
+# exacto, así que no alcanza solo con la fecha).
+TOLERANCIA_CAMBIO = Decimal("0.15")
+NOMBRE_OTRA_MONEDA = 80
 
 _PERCEPCION_RE = re.compile(r"^DB\.?RG\s*5617", re.IGNORECASE)
 _REINTEGRO_RE = re.compile(r"^CR\.?RG\s*5617", re.IGNORECASE)
@@ -101,6 +108,24 @@ def _fecha(g: dict) -> date:
     return date.fromisoformat(str(g["fecha"])[:10])
 
 
+def limpiar_descripcion(texto: str) -> str:
+    """
+    La descripción del resumen sin lo que cambia de un mes a otro: códigos de
+    orden, números de cliente y el monto en dólares que algunos comercios
+    agregan al final.
+
+    Caso real: YouTube se cobra como "GOOGLE *YouTubeP P1p8Hdgx USD 3,00" un
+    mes y "GOOGLE *YouTubeP P1pXIVvW USD 2,94" el siguiente; el alias que se
+    aprendió con el primero no servía para el segundo.
+    """
+    texto = re.sub(r"\s+USD\s*[\d.,]+\s*$", "", texto, flags=re.IGNORECASE)
+    palabras = [
+        p for p in texto.split()
+        if not (len(p) >= 5 and re.search(r"\d", p)) and not re.fullmatch(r"[-/.]?\d{1,2}", p)
+    ]
+    return " ".join(palabras) or texto.strip()
+
+
 def _normalizar(texto: str) -> str:
     texto = re.sub(r"\bC\.\d{2}/\d{2}\b", " ", texto.lower())
     texto = re.sub(r"[^a-z0-9 ]", " ", texto)
@@ -154,10 +179,46 @@ def _puntaje(m: Movimiento, g: dict) -> tuple:
     return (nombre, -abs((_fecha(g) - m.fecha).days))
 
 
-def conciliar(resumen: Resumen, gastos: list[dict], sufijo: str) -> Conciliacion:
+def _registrado_en_pesos(
+    m: Movimiento, gastos: list[dict], usados: set[str], sufijo: str, dolar: Decimal,
+) -> dict | None:
+    """
+    El gasto en pesos que registró este consumo en dólares.
+
+    Caso real: el aviso de Visa del 14/11 trajo YouTube Premium por $4.499 y el
+    resumen lo cobra como US$ 2,94 (un cambio implícito de $1.530, cerca del
+    oficial). Sin esto quedaba "falta" en dólares y "registrado que no aparece"
+    en pesos: el mismo cobro dos veces.
+    """
+    if m.moneda != "USD" or m.monto <= 0:
+        return None
+    desde, hasta = m.fecha - timedelta(days=DIAS_ANTES), m.fecha + timedelta(days=DIAS_DESPUES)
+    nombre = _normalizar(limpiar_descripcion(m.descripcion))
+    opciones = []
+    for g in gastos:
+        if (g["id"] in usados or (g.get("moneda") or "ARS").upper() != "ARS"
+                or not es_de_la_tarjeta(g, sufijo) or not desde <= _fecha(g) <= hasta):
+            continue
+        cambio = _monto(g) / m.monto
+        if abs(cambio - dolar) > dolar * TOLERANCIA_CAMBIO:
+            continue
+        comercio = _normalizar(g.get("comercio") or g.get("descripcion") or "")
+        if min(fuzz.token_set_ratio(nombre, comercio), fuzz.partial_ratio(nombre, comercio)) < NOMBRE_OTRA_MONEDA:
+            continue
+        opciones.append(g)
+    # Ante dos candidatos no se elige: queda para que lo decida el usuario.
+    return opciones[0] if len(opciones) == 1 else None
+
+
+def conciliar(
+    resumen: Resumen, gastos: list[dict], sufijo: str, dolar: Decimal | None = None,
+) -> Conciliacion:
     """
     `gastos` son los candidatos: los de esta tarjeta y los de crédito sin
     tarjeta asignada (los planes de cuotas se registran así).
+
+    `dolar` es el oficial del día. Sin él no se buscan consumos en dólares
+    registrados en pesos.
 
     Se asigna primero a los movimientos con menos candidatos, para que uno
     ambiguo no le robe el gasto a uno que solo tiene esa opción.
@@ -190,6 +251,16 @@ def conciliar(resumen: Resumen, gastos: list[dict], sufijo: str) -> Conciliacion
         elegido = max(libres, key=lambda g: _puntaje(m, g))
         usados.add(elegido["id"])
         estados[i] = Resultado(m, COINCIDE, gasto_id=elegido["id"])
+
+    if dolar:
+        for i in pendientes:
+            if estados[i].estado != FALTA:
+                continue
+            m = resumen.movimientos[i]
+            gasto = _registrado_en_pesos(m, gastos, usados, sufijo, Decimal(str(dolar)))
+            if gasto:
+                usados.add(gasto["id"])
+                estados[i] = Resultado(m, OTRA_MONEDA, gasto_id=gasto["id"])
 
     # Una bonificación lleva el mismo cupón que el consumo que descuenta
     # ("BONIF. CONSUMO OPENPAY*MILAGRANJAS 001015" contra "OPENPAY*MILAGRANJAS

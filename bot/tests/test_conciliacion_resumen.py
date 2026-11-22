@@ -211,3 +211,56 @@ def test_la_bonificacion_de_un_consumo_que_falta_espera_a_ese_consumo():
 def test_una_bonificacion_sin_consumo_del_mismo_cupon_queda_para_revisar():
     r = _resumen(_mov("2026-10-20", "BONIF. CONSUMO ALGO", "-500.00", cupon="999999"))
     assert _estados(conciliar(r, [], "1670")) == [(FALTA, None)]
+
+
+@pytest.mark.unit
+def test_un_consumo_en_dolares_registrado_en_pesos_no_queda_duplicado():
+    """
+    Bug real (resumen con cierre 19/11/2026): el aviso de Visa registró YouTube
+    Premium por $4.499 y el resumen lo cobra como US$ 2,94. Quedaba "falta" en
+    dólares y, a la vez, "registrado que no aparece en el resumen" en pesos.
+    """
+    from bot.tools.conciliacion_resumen import OTRA_MONEDA
+    r = _resumen(_mov("2026-10-14", "GOOGLE *YouTubeP P1pXIVvW USD 2,94", "2.94", moneda="USD"))
+    gastos = [_gasto("yt", "2026-10-14", 4499.0, "Google *Youtubepremium")]
+
+    conc = conciliar(r, gastos, "1670", dolar=1545)
+
+    assert _estados(conc) == [(OTRA_MONEDA, "yt")]
+    assert conc.sin_movimiento == []
+
+
+@pytest.mark.unit
+def test_otra_moneda_exige_cambio_cercano_al_oficial_y_nombre_parecido():
+    r = _resumen(_mov("2026-10-14", "GOOGLE *YouTubeP P1pXIVvW USD 2,94", "2.94", moneda="USD"))
+    lejos = [_gasto("yt", "2026-10-14", 9000.0, "Google *Youtubepremium")]
+    otro = [_gasto("disco", "2026-10-14", 4499.0, "Disco Sm 022")]
+
+    assert _estados(conciliar(r, lejos, "1670", dolar=1545)) == [(FALTA, None)]
+    assert _estados(conciliar(r, otro, "1670", dolar=1545)) == [(FALTA, None)]
+    # Sin cotización no se cruzan monedas.
+    assert _estados(conciliar(r, [_gasto("yt", "2026-10-14", 4499.0, "Google *Youtubepremium")], "1670")) == [(FALTA, None)]
+
+
+@pytest.mark.unit
+def test_otra_moneda_con_dos_candidatos_no_elige():
+    r = _resumen(_mov("2026-10-14", "GOOGLE *YouTubeP P1pXIVvW USD 2,94", "2.94", moneda="USD"))
+    gastos = [_gasto("a", "2026-10-13", 4499.0, "Google *Youtubepremium"),
+              _gasto("b", "2026-10-15", 4520.0, "Google *Youtubepremium")]
+
+    assert _estados(conciliar(r, gastos, "1670", dolar=1545)) == [(FALTA, None)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("descripcion, limpia", [
+    ("GOOGLE *YouTubeP P1pXIVvW USD 2,94", "GOOGLE *YouTubeP"),
+    ("GOOGLE *YouTubeP P1p8Hdgx USD 3,00", "GOOGLE *YouTubeP"),
+    ("MAPFRE SEGUROS SA417538080 -0", "MAPFRE SEGUROS"),
+    ("AUTOPISTAS URBAN 000000000929986", "AUTOPISTAS URBAN"),
+    ("MERPAGO*MELI", "MERPAGO*MELI"),
+    ("DISCO SM 022", "DISCO SM 022"),
+])
+def test_limpiar_descripcion_saca_lo_que_cambia_cada_mes(descripcion, limpia):
+    """Bug real: el alias aprendido con "P1p8Hdgx USD 3,00" no servía para "P1pXIVvW USD 2,94"."""
+    from bot.tools.conciliacion_resumen import limpiar_descripcion
+    assert limpiar_descripcion(descripcion) == limpia

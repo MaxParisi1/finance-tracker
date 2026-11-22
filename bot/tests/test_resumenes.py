@@ -303,3 +303,81 @@ def test_el_ciclo_carga_el_consumo_antes_que_su_bonificacion():
         resumenes.procesar_ciclo()
 
     assert orden == ["impuestos", "c1", "b1"]
+
+
+@pytest.mark.unit
+def test_corregir_moneda_pasa_el_gasto_a_dolares_sin_crear_otro():
+    """
+    Bug real: YouTube quedó registrado como $4.499 (aviso de Visa) y el resumen
+    lo cobra US$ 2,94. Se corrige el gasto existente, que conserva su fijo.
+    """
+    q = _q()
+    q.obtener_gasto_por_id.return_value = {"id": "g-yt", "monto_original": 4499.0, "moneda": "ARS", "notas": None}
+    mov = _mov(id="m-yt", descripcion="GOOGLE *YouTubeP P1pXIVvW USD 2,94", monto="2.94", moneda="USD",
+               gasto_id="g-yt", seccion="consumo")
+    with patch.object(resumenes, "queries", q), \
+         patch.object(resumenes, "convertir_usd_a_ars",
+                      return_value={"monto_ars": 4585.83, "tipo_cambio": 1559.8, "tipo_cambio_tipo": "oficial"}), \
+         patch.object(resumenes, "guardar_gasto") as guardar:
+        resumenes.corregir_moneda(mov)
+
+    guardar.assert_not_called()
+    gasto_id, campos = q.actualizar_gasto.call_args.args
+    assert gasto_id == "g-yt"
+    assert (campos["monto_original"], campos["moneda"], campos["medio_pago"], campos["monto_ars"]) == (
+        2.94, "USD", "credito_usd", 4585.83)
+    assert "4499" in campos["notas"]
+    q.actualizar_movimiento_resumen.assert_called_once_with("m-yt", {"estado": "coincide"})
+
+
+@pytest.mark.unit
+def test_corregir_moneda_dos_veces_no_reconvierte():
+    q = _q()
+    q.obtener_gasto_por_id.return_value = {"id": "g-yt", "monto_original": 2.94, "moneda": "USD"}
+    mov = _mov(id="m-yt", monto="2.94", moneda="USD", gasto_id="g-yt", seccion="consumo")
+    with patch.object(resumenes, "queries", q):
+        resumenes.corregir_moneda(mov)
+
+    q.actualizar_gasto.assert_not_called()
+    q.actualizar_movimiento_resumen.assert_called_once_with("m-yt", {"estado": "coincide"})
+
+
+@pytest.mark.unit
+def test_el_ciclo_corrige_en_vez_de_crear_un_gasto_nuevo():
+    q = _q()
+    q.resumenes_pendientes.return_value = []
+    q.movimientos_a_cargar.return_value = [
+        _mov(id="m-yt", monto="2.94", moneda="USD", gasto_id="g-yt", seccion="consumo"),
+        _mov(id="m-cerv", descripcion="CERVANTES II", monto="96000", gasto_id=None, seccion="consumo"),
+    ]
+    with patch.object(resumenes, "queries", q), \
+         patch.object(resumenes, "corregir_moneda") as corregir, \
+         patch.object(resumenes, "cargar_movimiento") as cargar:
+        resumenes.procesar_ciclo()
+
+    assert [c.args[0]["id"] for c in corregir.call_args_list] == ["m-yt"]
+    assert [c.args[0]["id"] for c in cargar.call_args_list] == ["m-cerv"]
+
+
+@pytest.mark.unit
+def test_el_alias_aprendido_va_sin_codigos_variables_y_no_pisa_el_monto_del_fijo_en_pesos():
+    """
+    Bug real: elegir YouTube a mano aprendió "google youtubep p1p8hdgx usd 3,00",
+    que no volvía a aparecer, y pasó a $3 el monto esperado del fijo en pesos.
+    """
+    q = _q()
+    rec = {"id": "rec-yt", "moneda": "ARS", "frecuencia": "mensual"}
+    q.obtener_recurrentes_activos.return_value = [rec]
+    mov = _mov(descripcion="GOOGLE *YouTubeP P1pXIVvW USD 2,94", monto="2.94", moneda="USD",
+               fecha="2026-11-14", recurrente_id="rec-yt", categoria_sugerida="Entretenimiento")
+    with patch.object(resumenes, "queries", q), \
+         patch.object(resumenes, "guardar_gasto", return_value={"id": "g-nuevo"}), \
+         patch.object(resumenes.matcher, "sugerir_recurrente", return_value=None), \
+         patch.object(resumenes.matcher.queries, "vincular_gasto_recurrente"), \
+         patch.object(resumenes.matcher.queries, "actualizar_monto_recurrente") as monto, \
+         patch.object(resumenes.matcher.queries, "upsert_alias_recurrente") as alias, \
+         patch.object(resumenes.matcher.queries, "avanzar_proximo_vencimiento"):
+        resumenes.cargar_movimiento(mov)
+
+    monto.assert_not_called()
+    assert alias.call_args.args[1] == "google youtubep"

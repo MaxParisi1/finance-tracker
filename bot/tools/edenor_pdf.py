@@ -19,6 +19,14 @@ El token es un JWT firmado por ellos, pero su payload se lee sin la clave y trae
 {"cuenta_id": …, "factura_id": …}. Eso permite algo que los otros servicios no
 dan: chequear que la cuenta del token sea la del mail ANTES de pedir nada.
 
+Estado desde el 24/11/2026: ROTO A PROPÓSITO DE ELLOS. La API v1 responde 403
+"client_forbidden" (desde cualquier IP) y la página de descarga muestra un
+Cloudflare Turnstile ("Validación de seguridad") antes de pedir el PDF. La v2
+arma el job pero el resultado devuelve 500. Ese 403 sale como EdenorPideCaptcha
+y el aviso le pide al usuario el PDF por Telegram, igual que con MetroGAS. Se
+sigue intentando en cada aviso: si Edenor saca el captcha, vuelve a andar solo.
+No intentar resolver el captcha.
+
 Dos avisos para el día que se rompa:
 
 - Le pegamos a la API interna de un proveedor tercero con un tenant hardcodeado.
@@ -76,6 +84,14 @@ _RE_TOTAL = re.compile(
 
 class EdenorPdfNoDisponible(Exception):
     """No se pudo obtener el PDF de la factura, o el que llegó no es el esperado."""
+
+
+class EdenorPideCaptcha(EdenorPdfNoDisponible):
+    """
+    La API respondió 403: desde noviembre de 2026 la Oficina Virtual pone un
+    Cloudflare Turnstile antes de la descarga y la API pública dejó de servir
+    el PDF sin él. No se puede automatizar: la factura la manda el usuario.
+    """
 
 
 def es_url_de_descarga(url: str) -> bool:

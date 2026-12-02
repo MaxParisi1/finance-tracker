@@ -607,6 +607,66 @@ def test_cualquier_error_de_descarga_de_edenor_sale_como_pdf_no_disponible():
             descargar_factura_edenor(EDENOR.pdf_urls[0], EDENOR.identificador, EDENOR.monto)
 
 
+def _http_403():
+    import requests
+
+    resp = requests.Response()
+    resp.status_code = 403
+    return requests.HTTPError("403 Client Error: Forbidden", response=resp)
+
+
+@pytest.mark.unit
+def test_el_403_de_edenor_se_reconoce_como_captcha():
+    """
+    Bug real: desde el aviso del 24/11/2026 la API pública responde 403
+    "client_forbidden" y la Oficina Virtual pide un Cloudflare Turnstile antes
+    de mostrar la factura. El bot avisaba con el error HTTP crudo, sin decir que
+    ya no hay forma automática de bajarla.
+    """
+    from bot.tools.edenor_pdf import EdenorPdfNoDisponible, EdenorPideCaptcha
+
+    with patch("bot.facturas_poller.descargar_pdf", side_effect=_http_403()):
+        with pytest.raises(EdenorPideCaptcha) as info:
+            descargar_factura_edenor(EDENOR.pdf_urls[0], EDENOR.identificador, EDENOR.monto)
+    # Sigue siendo un "PDF no disponible": quien ya lo atrapa no cambia.
+    assert isinstance(info.value, EdenorPdfNoDisponible)
+
+
+@pytest.mark.unit
+def test_otro_error_http_de_edenor_no_se_confunde_con_el_captcha():
+    import requests
+
+    from bot.tools.edenor_pdf import EdenorPideCaptcha
+
+    resp = requests.Response()
+    resp.status_code = 500
+    with patch("bot.facturas_poller.descargar_pdf",
+               side_effect=requests.HTTPError("500", response=resp)):
+        with pytest.raises(Exception) as info:
+            descargar_factura_edenor(EDENOR.pdf_urls[0], EDENOR.identificador, EDENOR.monto)
+    assert not isinstance(info.value, EdenorPideCaptcha)
+
+
+@pytest.mark.unit
+def test_si_edenor_pide_captcha_el_aviso_pide_el_pdf_por_telegram():
+    """El aviso tiene que decir qué hacer, no mostrar un 403."""
+    from bot.tools.edenor_pdf import EdenorPideCaptcha
+
+    bot = BotFalso()
+    with Ctx(parsear=EDENOR) as ctx:
+        with patch("bot.facturas_poller.archivar_pdf_de_factura",
+                   side_effect=EdenorPideCaptcha("403 Client Error: Forbidden for url")):
+            assert correr(procesar_email_factura(bot, 1, MAIL)) is True
+
+    ctx.marcar.assert_called_once_with("msg-1")
+    aviso = bot.mensajes[0]["text"]
+    assert "captcha" in aviso
+    assert "edenordigital.com" in aviso
+    assert "mandámelo por acá" in aviso.lower()
+    assert "registrada igual" in aviso
+    assert "403" not in aviso
+
+
 @pytest.mark.unit
 def test_el_pdf_del_mes_pasado_de_edenor_no_se_archiva():
     """La cuenta coincide igual todos los meses: lo que lo delata es el importe."""

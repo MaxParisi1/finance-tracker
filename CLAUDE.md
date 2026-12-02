@@ -85,7 +85,11 @@ Es la parte que más bugs dio; conviene tenerla clara antes de tocarla.
   ver el commit `5ccd85f`), así que la factura siempre la manda el usuario por
   Telegram. Además el vencimiento no se lee del PDF: sale la fecha de emisión.
   Por eso una factura tardía se ubica por importe exacto y no por fecha.
-- **Edenor**: también escribe el vencimiento pegado al texto.
+- **Edenor**: también escribe el vencimiento pegado al texto. Desde el
+  24/11/2026 la descarga del PDF pide un captcha (Cloudflare Turnstile) y la
+  API responde 403: igual que MetroGAS, la factura la manda el usuario por
+  Telegram. El poller lo sigue intentando por si lo sacan (ver
+  `bot/tools/edenor_pdf.py`).
 - **AySA Baulera**: cuenta aparte (1932903, U.C. 074) que llega en el mismo
   mail que el depto. Factura semestral por adelantado, recurrente `semestral`.
   Cada PDF se empareja con su factura por el N° de LSP, no por el orden de los

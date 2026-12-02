@@ -241,8 +241,8 @@ def descargar_factura_edenor(url: str, identificador: str, monto: float) -> byte
     para que el caller no tenga que distinguir en cuál de los pasos se rompió.
     """
     from bot.tools.edenor_pdf import (
-        CABECERAS, EdenorPdfNoDisponible, token_de_url, url_del_pdf,
-        verificar_cuenta, verificar_factura,
+        CABECERAS, EdenorPdfNoDisponible, EdenorPideCaptcha, token_de_url,
+        url_del_pdf, verificar_cuenta, verificar_factura,
     )
 
     try:
@@ -252,6 +252,8 @@ def descargar_factura_edenor(url: str, identificador: str, monto: float) -> byte
     except EdenorPdfNoDisponible:
         raise
     except Exception as exc:
+        if getattr(getattr(exc, "response", None), "status_code", None) == 403:
+            raise EdenorPideCaptcha(f"la API respondió 403: {exc}") from exc
         raise EdenorPdfNoDisponible(f"falló la descarga: {exc}") from exc
 
     verificar_factura(pdf, identificador, monto)
@@ -292,10 +294,11 @@ def pdf_de_factura(parseada: FacturaParseada) -> bytes:
 
     Personal, AySA y Edenor enlazan el PDF con un token que no pide login, cada
     uno con su flujo. El consorcio es el más directo: el PDF está en un bucket S3
-    público y resolver_expensas ya lo bajó para sacarle el monto. MetroGAS es el
-    único que no se puede: su portal es público pero el endpoint del PDF valida un
-    reCAPTCHA en el servidor, así que ese sigue entrando a mano por Telegram. Si
-    mañana se suma otro, acá va el ruteo.
+    público y resolver_expensas ya lo bajó para sacarle el monto. MetroGAS no se
+    puede: su portal es público pero el endpoint del PDF valida un reCAPTCHA en el
+    servidor, así que entra a mano por Telegram. Edenor quedó igual desde el
+    24/11/2026 (Cloudflare Turnstile, ver edenor_pdf), pero se lo sigue probando
+    por si lo sacan. Si mañana se suma otro, acá va el ruteo.
     """
     if parseada.servicio == "personal":
         return descargar_factura_personal(parseada.pdf_urls[0], parseada.monto)
@@ -356,13 +359,25 @@ async def _avisar_pdf_no_archivado(bot, chat_id: int, parseada: FacturaParseada,
     No usa alertar_error a propósito: ese formato cierra con "nada se guardó",
     que acá sería mentira y te haría revisar algo que está bien.
     """
-    detalle = str(exc)[:200]
-    texto = (
-        f"\U0001f4ce *No pude bajar el PDF de {escapar_md(parseada.servicio)}*\n"
-        f"La factura quedó registrada igual; solo falta el documento.\n"
-        f"Mandámelo por acá cuando puedas.\n"
-        f"• Detalle: {escapar_md(detalle)}"
-    )
+    from bot.tools.edenor_pdf import EdenorPideCaptcha
+
+    if isinstance(exc, EdenorPideCaptcha):
+        # No es un error para diagnosticar sino el camino normal ahora: igual
+        # que MetroGAS, la factura de Edenor entra a mano.
+        texto = (
+            "\U0001f4ce *Falta el PDF de Edenor*\n"
+            "La factura quedó registrada igual, pero Edenor ahora pide un captcha "
+            "para bajarla y no la puedo traer sola.\n"
+            "Bajala con el link del mail (edenordigital.com) y mandámelo por acá."
+        )
+    else:
+        detalle = str(exc)[:200]
+        texto = (
+            f"\U0001f4ce *No pude bajar el PDF de {escapar_md(parseada.servicio)}*\n"
+            f"La factura quedó registrada igual; solo falta el documento.\n"
+            f"Mandámelo por acá cuando puedas.\n"
+            f"• Detalle: {escapar_md(detalle)}"
+        )
     try:
         await bot.send_message(chat_id=chat_id, text=texto, parse_mode="Markdown")
     except Exception:

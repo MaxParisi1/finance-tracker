@@ -2,6 +2,7 @@ import { getSupabaseServer } from './supabase'
 import type { Gasto, GastoRecurrente, Categoria, MensualResumen, TendenciaMes, ArchivoDrive, PlanCuota } from './types'
 import { monthLabel } from './utils'
 import { ahoraAR, hoyISO } from '@/lib/fechas'
+import { RE_DEVOLUCION, type Devolucion } from '@/lib/percepciones'
 
 // ──────────────────────────────────────────────
 // Helpers
@@ -1326,6 +1327,7 @@ export interface ResumenTarjeta {
   saldo_actual: { ARS?: string; USD?: string } | null
   sin_movimiento: { id: string; fecha: string; comercio: string | null; monto: number | null; moneda: string | null }[]
   created_at: string
+  tarjeta_id: string | null
   tarjeta: { sufijo: string; nombre: string | null; red: string | null } | null
 }
 
@@ -1349,7 +1351,7 @@ export interface MovimientoResumen {
 }
 
 const SELECT_RESUMEN =
-  'id, nombre_archivo, estado, error, cierre, cierre_anterior, vencimiento, saldo_actual, sin_movimiento, created_at, tarjeta:tarjetas(sufijo, nombre, red)'
+  'id, nombre_archivo, estado, error, cierre, cierre_anterior, vencimiento, saldo_actual, sin_movimiento, created_at, tarjeta_id, tarjeta:tarjetas(sufijo, nombre, red)'
 
 export async function getResumenesTarjeta(): Promise<ResumenTarjeta[]> {
   const supabase = getSupabaseServer()
@@ -1365,6 +1367,8 @@ export async function getResumenesTarjeta(): Promise<ResumenTarjeta[]> {
 export async function getResumenTarjeta(id: string): Promise<{
   resumen: ResumenTarjeta
   movimientos: MovimientoResumen[]
+  /** Devoluciones de la percepción RG 5617 en todos los resúmenes de la tarjeta. */
+  devoluciones: Devolucion[]
 } | null> {
   const supabase = getSupabaseServer()
   const [r, m] = await Promise.all([
@@ -1374,8 +1378,26 @@ export async function getResumenTarjeta(id: string): Promise<{
   if (r.error) throw new Error(r.error.message)
   if (m.error) throw new Error(m.error.message)
   if (!r.data) return null
+  const resumen = r.data as unknown as ResumenTarjeta
+
+  // La devolución de una percepción viene en el resumen SIGUIENTE: hay que
+  // mirar los demás resúmenes de la misma tarjeta.
+  let devoluciones: Devolucion[] = []
+  if (resumen.tarjeta_id) {
+    const d = await supabase
+      .from('resumen_movimientos')
+      .select('fecha, monto, descripcion, resumenes_tarjeta!inner(tarjeta_id)')
+      .eq('estado', 'reintegro')
+      .eq('resumenes_tarjeta.tarjeta_id', resumen.tarjeta_id)
+    if (d.error) throw new Error(d.error.message)
+    devoluciones = (d.data ?? [])
+      .filter(x => RE_DEVOLUCION.test(x.descripcion))
+      .map(x => ({ fecha: x.fecha, monto: Number(x.monto) }))
+  }
+
   return {
-    resumen: r.data as unknown as ResumenTarjeta,
+    resumen,
     movimientos: (m.data ?? []).map(x => ({ ...x, monto: Number(x.monto) })) as MovimientoResumen[],
+    devoluciones,
   }
 }

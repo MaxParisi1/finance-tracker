@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { formatDate } from '@/lib/utils'
 import type { MovimientoResumen, ResumenTarjeta } from '@/lib/queries'
+import { RE_DEVOLUCION, RE_PERCEPCION, emparejarDevoluciones, type Devolucion } from '@/lib/percepciones'
 import {
   cargarMovimientosAction, descartarMovimientosAction, reprocesarResumenAction,
 } from '@/app/resumenes/actions'
@@ -15,12 +16,21 @@ import {
 interface Props {
   resumen: ResumenTarjeta
   movimientos: MovimientoResumen[]
+  devoluciones: Devolucion[]
   categorias: string[]
   recurrentes: { id: string; descripcion: string; categoria: string }[]
 }
 
 const CATEGORIA_IMPUESTOS = 'Impuestos y comisiones'
-const A_REVISAR = new Set(['falta', 'impuesto', 'percepcion', 'bonificacion', 'otra_moneda', 'descartado'])
+const A_REVISAR = new Set(['falta', 'impuesto', 'bonificacion', 'otra_moneda', 'descartado'])
+
+/**
+ * La percepción RG 5617 nunca va a "Para revisar": no es un gasto, la devuelven
+ * en el resumen siguiente. Se mira la descripción y no solo el estado porque
+ * una que se haya descartado antes de este cambio quedó como 'descartado'.
+ */
+const esPercepcion = (m: MovimientoResumen) => m.seccion === 'impuesto' && RE_PERCEPCION.test(m.descripcion)
+const esDevolucion = (m: MovimientoResumen) => m.estado === 'reintegro' && RE_DEVOLUCION.test(m.descripcion)
 
 function monto(valor: number, moneda: string): string {
   const n = new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(valor)
@@ -39,15 +49,15 @@ interface Fila {
   nota?: string
   monto: number
   moneda: string
-  tipo: 'consumo' | 'impuestos' | 'percepcion' | 'bonificacion' | 'correccion'
+  tipo: 'consumo' | 'impuestos' | 'bonificacion' | 'correccion'
   marcada: boolean
   categoria: string
   recurrente: string
 }
 
 function armarFilas(movimientos: MovimientoResumen[]): Fila[] {
-  const revisar = movimientos.filter(m => A_REVISAR.has(m.estado))
-  const esImpuesto = (m: MovimientoResumen) => m.seccion === 'impuesto' && !/^DB\.?RG\s*5617/i.test(m.descripcion)
+  const revisar = movimientos.filter(m => A_REVISAR.has(m.estado) && !esPercepcion(m))
+  const esImpuesto = (m: MovimientoResumen) => m.seccion === 'impuesto'
   const filas: Fila[] = []
 
   for (const moneda of ['ARS', 'USD']) {
@@ -77,12 +87,7 @@ function armarFilas(movimientos: MovimientoResumen[]): Fila[] {
       clave: m.id, ids: [m.id], titulo: m.descripcion, monto: m.monto, moneda: m.moneda,
       categoria: m.categoria_sugerida ?? '', recurrente: m.recurrente_id ?? '',
     }
-    if (m.estado === 'percepcion') {
-      filas.push({
-        ...base, tipo: 'percepcion', marcada: false, detalle: `${fecha} · Percepción`,
-        nota: 'Te la devuelven en el resumen siguiente si pagás los dólares en dólares.',
-      })
-    } else if (m.estado === 'bonificacion') {
+    if (m.estado === 'bonificacion') {
       const consumo = movimientos.find(x => x.cupon === m.cupon && x.monto > 0 && x.seccion === 'consumo')
       const origen = m.gasto
       filas.push({
@@ -113,7 +118,7 @@ function armarFilas(movimientos: MovimientoResumen[]): Fila[] {
   return filas
 }
 
-export default function ConciliacionView({ resumen, movimientos, categorias, recurrentes }: Props) {
+export default function ConciliacionView({ resumen, movimientos, devoluciones, categorias, recurrentes }: Props) {
   const router = useRouter()
   const [pending, startTransition] = useTransition()
 
@@ -121,7 +126,10 @@ export default function ConciliacionView({ resumen, movimientos, categorias, rec
   const enCarga = movimientos.filter(m => m.estado === 'a_cargar')
   const cargados = movimientos.filter(m => m.estado === 'cargado' || m.estado === 'aplicada')
   const registrados = movimientos.filter(m => m.estado === 'coincide' || m.estado === 'cuota_registrada')
-  const pagos = movimientos.filter(m => m.estado === 'pago' || m.estado === 'reintegro')
+  const pagos = movimientos.filter(m => (m.estado === 'pago' || m.estado === 'reintegro') && !esDevolucion(m))
+  const percepciones = movimientos.filter(esPercepcion)
+  const devueltasAca = movimientos.filter(esDevolucion)
+  const devolucionDe = emparejarDevoluciones(percepciones, devoluciones)
 
   const [marcadas, setMarcadas] = useState<Set<string>>(() => new Set(filas.filter(f => f.marcada).map(f => f.clave)))
   const [categoria, setCategoria] = useState<Record<string, string>>(
@@ -359,6 +367,45 @@ export default function ConciliacionView({ resumen, movimientos, categorias, rec
             </section>
           )}
 
+          {(percepciones.length > 0 || devueltasAca.length > 0) && (
+            <section>
+              <h2 className="text-lg font-semibold text-foreground">Percepción del dólar (informativo)</h2>
+              <p className="text-sm text-muted-foreground mb-3">
+                No es un gasto y no se carga: la percepción RG 5617 te la devuelven en el resumen
+                siguiente si pagás los dólares en dólares.
+              </p>
+              <div className="rounded-xl border border-border divide-y divide-border">
+                {percepciones.map(m => {
+                  const d = devolucionDe.get(m.id)
+                  return (
+                    <div key={m.id} className="p-3 flex items-center justify-between gap-3 text-sm">
+                      <span className="min-w-0">
+                        <span className="block truncate" title={m.descripcion}>
+                          {formatDate(m.fecha)} · Percepción cobrada
+                        </span>
+                        <span className={`block text-xs ${d ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}`}>
+                          {d ? `Devuelta el ${formatDate(d.fecha)}` : 'Se devuelve en el resumen siguiente'}
+                        </span>
+                      </span>
+                      <span className="tabular-nums">{monto(m.monto, m.moneda)}</span>
+                    </div>
+                  )
+                })}
+                {devueltasAca.map(m => (
+                  <div key={m.id} className="p-3 flex items-center justify-between gap-3 text-sm">
+                    <span className="min-w-0">
+                      <span className="block truncate" title={m.descripcion}>
+                        {formatDate(m.fecha)} · Devolución de la percepción
+                      </span>
+                      <span className="block text-xs text-muted-foreground">La del resumen anterior</span>
+                    </span>
+                    <span className="tabular-nums">{monto(m.monto, m.moneda)}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           <details className="rounded-xl border border-border">
             <summary className="p-4 cursor-pointer text-sm font-medium text-foreground">
               Ya registrados ({registrados.length})
@@ -381,7 +428,7 @@ export default function ConciliacionView({ resumen, movimientos, categorias, rec
           {pagos.length > 0 && (
             <details className="rounded-xl border border-border">
               <summary className="p-4 cursor-pointer text-sm font-medium text-foreground">
-                Pagos y reintegros ({pagos.length})
+                Pagos ({pagos.length})
               </summary>
               <div className="divide-y divide-border border-t border-border">
                 {pagos.map(m => (

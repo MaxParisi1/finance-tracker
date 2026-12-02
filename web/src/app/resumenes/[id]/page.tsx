@@ -28,6 +28,7 @@ export default async function ResumenPage({ params }: { params: { id: string } }
           <ConciliacionView
             resumen={datos.resumen}
             movimientos={datos.movimientos}
+            devoluciones={datos.devoluciones}
             categorias={categorias.map(c => c.nombre)}
             recurrentes={recurrentes
               .filter(r => r.activo)

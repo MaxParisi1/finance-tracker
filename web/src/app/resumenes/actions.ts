@@ -85,7 +85,8 @@ export async function cargarMovimientosAction(
       })
       .eq('id', item.id)
       .eq('resumen_id', resumenId)
-      .in('estado', ['falta', 'impuesto', 'percepcion', 'bonificacion', 'otra_moneda', 'descartado'])
+      // La percepción RG 5617 no está: la devuelven en el resumen siguiente, no es un gasto.
+      .in('estado', ['falta', 'impuesto', 'bonificacion', 'otra_moneda', 'descartado'])
     if (error) return { error: error.message }
   }
   revalidatePath(`/resumenes/${resumenId}`)
@@ -114,7 +115,7 @@ export async function descartarMovimientosAction(
     .update({ estado: 'descartado' })
     .in('id', ids)
     .eq('resumen_id', resumenId)
-    .in('estado', ['falta', 'impuesto', 'percepcion', 'bonificacion'])
+    .in('estado', ['falta', 'impuesto', 'bonificacion'])
   if (error) return { error: error.message }
   revalidatePath(`/resumenes/${resumenId}`)
   return { ok: true }

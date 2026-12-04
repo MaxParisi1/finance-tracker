@@ -381,3 +381,49 @@ def test_el_alias_aprendido_va_sin_codigos_variables_y_no_pisa_el_monto_del_fijo
 
     monto.assert_not_called()
     assert alias.call_args.args[1] == "google youtubep"
+
+
+# ──────────────────────────────────────────────
+# Mercado Pago
+# ──────────────────────────────────────────────
+
+TARJETA_MP = {"id": "t-mp", "sufijo": "MP", "nombre": "Mercado Pago", "red": "mastercard", "tipo": "credito"}
+
+
+@pytest.mark.unit
+def test_el_resumen_de_mercado_pago_se_procesa_con_su_parser_y_su_tarjeta():
+    """
+    Caso real: el primer resumen de la tarjeta de Mercado Pago (cierre
+    01/12/2026). Sus compras no llegan por mail, así que las dos cuotas del
+    scooter quedan para cargar y el sello va como impuesto.
+    """
+    from pathlib import Path
+    ruta = Path(__file__).resolve().parents[2] / "resumenes" / "mercadopago-2026-12.pdf"
+    if not ruta.exists():
+        pytest.skip("falta el resumen real de Mercado Pago")
+    q = _q(descargar_resumen=ruta.read_bytes(), tarjeta_por_cuenta=TARJETA_MP)
+    fila = {**FILA, "created_at": "2026-12-04T13:20:00.123+00:00"}
+    with patch.object(resumenes, "queries", q), \
+         patch.object(resumenes, "_dolar_oficial", return_value=None), \
+         patch.object(resumenes, "historial_comercio", return_value={}), \
+         patch.object(resumenes.matcher, "sugerir_recurrente", return_value=None):
+        resumenes.procesar_resumen(fila)
+
+    q.tarjeta_por_cuenta.assert_called_once_with("mercadopago")
+    filas = q.reemplazar_movimientos_resumen.call_args.args[1]
+    assert [(f["estado"], f["monto"], f["cuota_actual"], f["cuotas_total"]) for f in filas] == [
+        ("falta", "82546.77", 1, 3), ("falta", "41749.50", 1, 2), ("impuesto", "1491.56", None, None),
+    ]
+    campos = q.actualizar_resumen.call_args.args[1]
+    assert (campos["estado"], campos["cierre"], campos["vencimiento"]) == ("procesado", "2026-12-01", "2026-12-09")
+
+
+@pytest.mark.unit
+def test_la_fecha_de_subida_es_la_de_argentina_y_no_la_de_utc():
+    """A las 23:30 del 31/12 en Buenos Aires ya es 1/1 en UTC: el año del resumen saldría corrido."""
+    assert resumenes._fecha_de_subida({"created_at": "2027-01-01T02:30:00+00:00"}) == date(2026, 12, 31)
+
+
+@pytest.mark.unit
+def test_sin_fecha_de_subida_se_usa_hoy():
+    assert resumenes._fecha_de_subida({}) is not None

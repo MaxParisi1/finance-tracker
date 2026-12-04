@@ -45,7 +45,7 @@ export default function SubirResumen() {
         <Upload className="h-6 w-6 text-muted-foreground" aria-hidden />
       )}
       <span className="font-medium text-foreground">{pending ? 'Subiendo…' : 'Subir resumen (PDF)'}</span>
-      <span className="text-muted-foreground">BBVA Visa o Mastercard. Arrastralo acá o hacé click.</span>
+      <span className="text-muted-foreground">BBVA Visa, BBVA Mastercard o Mercado Pago. Arrastralo acá o hacé click.</span>
       <input
         ref={input}
         type="file"

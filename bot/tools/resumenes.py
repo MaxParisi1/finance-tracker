@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 from bot.db import queries
 from bot.tools import recurrentes_matcher as matcher
@@ -27,7 +28,8 @@ from bot.tools.conciliacion_resumen import (
     ventana_de_busqueda,
 )
 from bot.tools.gastos import guardar_gasto, historial_comercio
-from bot.tools.resumen_bbva import ResumenInvalido, leer_resumen
+from bot.tools import resumen_bbva, resumen_mercadopago
+from bot.tools.resumen_bbva import Resumen, ResumenInvalido, lineas_de_pdf
 from bot.tools.tarjetas import nombre_tarjeta
 from bot.tools.tipo_cambio import convertir_usd_a_ars, obtener_tipo_cambio
 
@@ -36,6 +38,7 @@ logger = logging.getLogger(__name__)
 INTERVALO = 10  # segundos: la web espera el resultado mirando la fila
 CATEGORIA_IMPUESTOS = "Impuestos y comisiones"
 _FUENTE = "resumen_tarjeta"
+_ZONA = ZoneInfo("America/Argentina/Buenos_Aires")
 
 
 def _ahora() -> str:
@@ -46,11 +49,30 @@ def _ahora() -> str:
 # 1-2. Procesar un resumen subido
 # ──────────────────────────────────────────────
 
+def leer_resumen(pdf: bytes, referencia: date) -> Resumen:
+    """
+    Elige el parser por el formato del PDF. `referencia` (cuándo se subió) solo
+    la usa el de Mercado Pago, que no imprime años.
+    """
+    lineas = lineas_de_pdf(pdf)
+    if resumen_mercadopago.es_mercadopago(lineas):
+        return resumen_mercadopago.parsear(lineas, referencia)
+    return resumen_bbva.parsear(lineas)
+
+
+def _fecha_de_subida(fila: dict) -> date:
+    """El día (en Argentina) en que la web subió el PDF; sin dato, hoy."""
+    try:
+        return datetime.fromisoformat(fila["created_at"]).astimezone(_ZONA).date()
+    except (KeyError, TypeError, ValueError):
+        return datetime.now(_ZONA).date()
+
+
 def procesar_resumen(fila: dict) -> None:
     """Lee, concilia y guarda el resultado. Nunca crea gastos."""
     resumen_id = fila["id"]
     try:
-        resumen = leer_resumen(queries.descargar_resumen(fila["storage_path"]))
+        resumen = leer_resumen(queries.descargar_resumen(fila["storage_path"]), _fecha_de_subida(fila))
     except ResumenInvalido as e:
         logger.warning("Resumen %s inválido: %s", resumen_id, e)
         queries.actualizar_resumen(resumen_id, {"estado": "error", "error": str(e), "procesado_at": _ahora()})

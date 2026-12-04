@@ -40,6 +40,7 @@ cambiaría.
 | `bot/tools/conciliacion.py` | Elige a qué factura pendiente corresponde un documento. |
 | `bot/tools/archivado.py` | Orquesta: Drive + fila en `archivos_drive` + gasto + saldar la factura. |
 | `bot/tools/estado.py` | Lo que tiene que sobrevivir a un reinicio (tabla `bot_estado`): marca del recordatorio diario, salud de cada poller y mails sin procesar. La web lo lee para la bandeja del Panel. |
+| `bot/tools/resumenes.py` | Conciliación del resumen de tarjeta (la web sube el PDF, el bot lo lee). Elige el parser por formato: `resumen_bbva.py` (Visa y Mastercard, identifica por número de cuenta) o `resumen_mercadopago.py` (sin cuenta ni años impresos: tarjeta por emisor, año por la fecha de subida). Los dos rechazan el resumen entero si no cierra con sus totales. |
 | `bot/db/queries.py` | Todo el acceso a Supabase del bot. |
 | `web/src/lib/queries.ts` | Todo el acceso de lectura de la web. Lo que puede pasar de 1000 filas va por `traerTodo` (Supabase corta ahí sin avisar). |
 | `web/src/lib/fechas.ts` | "Hoy" en hora argentina. En código de servidor nunca `new Date()` para saber el día o el mes: Vercel corre en UTC. |

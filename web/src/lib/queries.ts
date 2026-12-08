@@ -434,6 +434,11 @@ export interface RecurrenteConCosto extends GastoRecurrente {
   ultimo_moneda?: string
 }
 
+/** Redondea al centavo (evita restos de punto flotante como 0,1 + 0,2). */
+function redondearCentavos(n: number): number {
+  return Math.round(n * 100) / 100
+}
+
 export async function getRecurrentesConCosto(): Promise<{
   recurrentes: RecurrenteConCosto[]
   total_mensual_ars: number
@@ -481,11 +486,12 @@ export async function getRecurrentesConCosto(): Promise<{
     const tc = tc_oficial ?? 1
     const montoARS = moneda === 'USD' ? monto * tc : monto
 
+    // Al centavo, no al peso: la pestaña Fijos muestra montos exactos.
     let mensual_ars: number
-    if (r.frecuencia === 'anual') mensual_ars = Math.round(montoARS / 12)
-    else if (r.frecuencia === 'semestral') mensual_ars = Math.round(montoARS / 6)
-    else if (r.frecuencia === 'semanal') mensual_ars = Math.round((montoARS * 52) / 12)
-    else mensual_ars = Math.round(montoARS)
+    if (r.frecuencia === 'anual') mensual_ars = redondearCentavos(montoARS / 12)
+    else if (r.frecuencia === 'semestral') mensual_ars = redondearCentavos(montoARS / 6)
+    else if (r.frecuencia === 'semanal') mensual_ars = redondearCentavos((montoARS * 52) / 12)
+    else mensual_ars = redondearCentavos(montoARS)
 
     const vencimiento = new Date(r.proximo_vencimiento + 'T00:00:00')
     const dias = Math.ceil((vencimiento.getTime() - hoy.getTime()) / (1000 * 60 * 60 * 24))
@@ -501,12 +507,12 @@ export async function getRecurrentesConCosto(): Promise<{
     }
   })
 
-  const total_mensual_ars = recurrentesConCosto.reduce((sum, r) => sum + r.mensual_ars, 0)
+  const total_mensual_ars = redondearCentavos(recurrentesConCosto.reduce((sum, r) => sum + r.mensual_ars, 0))
 
   return {
     recurrentes: recurrentesConCosto,
     total_mensual_ars,
-    total_anual_ars: total_mensual_ars * 12,
+    total_anual_ars: redondearCentavos(total_mensual_ars * 12),
     tc_oficial,
     tc_fecha: tcInfo?.fecha ?? null,
     tc_es_hoy: tcInfo?.esHoy ?? false,
@@ -615,7 +621,7 @@ export async function getFijosDelMes(mes: number, anio: number): Promise<FijosDe
 
   const [recurrentes, tcInfo] = await Promise.all([getRecurrentes(), getTipoCambioActual('oficial')])
   const tc = tcInfo?.valor ?? 1
-  const toARS = (m: number, mon: string) => (mon === 'USD' ? Math.round(m * tc) : m)
+  const toARS = (m: number, mon: string) => (mon === 'USD' ? redondearCentavos(m * tc) : m)
 
   // Pagos vinculados en una ventana que rodea el mes (capta adelantados y atrasados).
   const ids = recurrentes.map(r => r.id)
@@ -765,8 +771,8 @@ export async function getFijosDelMes(mes: number, anio: number): Promise<FijosDe
   pendientes.sort((a, b) => a.dias_para_vencimiento - b.dias_para_vencimiento)
   pagados.sort((a, b) => (b.fecha_pago ?? '').localeCompare(a.fecha_pago ?? ''))
 
-  const total_pendiente_ars = pendientes.reduce((s, f) => s + f.monto_ars, 0)
-  const total_pagado_ars = pagados.reduce((s, f) => s + f.monto_ars, 0)
+  const total_pendiente_ars = redondearCentavos(pendientes.reduce((s, f) => s + f.monto_ars, 0))
+  const total_pagado_ars = redondearCentavos(pagados.reduce((s, f) => s + f.monto_ars, 0))
   const count_total = pendientes.length + pagados.length
 
   return {

@@ -118,7 +118,7 @@ export default function RecurrentesView({
             <div className="min-w-0">
               {fijos.pendientes.length > 0 ? (
                 <>
-                  <div className="font-display text-[2.6rem] leading-none tracking-tight text-foreground tabular">{formatARS(fijos.total_pendiente_ars)}</div>
+                  <div className="font-display text-[2.6rem] leading-none tracking-tight text-foreground tabular">{formatARS(fijos.total_pendiente_ars, { exacto: true })}</div>
                   <p className="text-sm text-muted-foreground mt-2 max-w-[38ch]">
                     te faltan pagar <b className="text-foreground font-semibold">{fijos.pendientes.length} fijo{fijos.pendientes.length > 1 ? 's' : ''}</b>
                     {proxTexto ? ` · ${proxTexto}` : ''}
@@ -135,11 +135,11 @@ export default function RecurrentesView({
             </div>
           </div>
           <div className="flex flex-wrap gap-x-10 gap-y-3 mt-6 pt-5 border-t border-border">
-            <Stat k="Ya pagaste este mes" v={formatARS(fijos.total_pagado_ars)} />
-            <Stat k="Compromiso mensual" v={formatARS(total_mensual_ars)} sub={`${recurrentes.length} activos`} />
-            <Stat k="Compromiso anual" v={formatARS(total_anual_ars)} />
+            <Stat k="Ya pagaste este mes" v={formatARS(fijos.total_pagado_ars, { exacto: true })} />
+            <Stat k="Compromiso mensual" v={formatARS(total_mensual_ars, { exacto: true })} sub={`${recurrentes.length} activos`} />
+            <Stat k="Compromiso anual" v={formatARS(total_anual_ars, { exacto: true })} />
             {tc_oficial && (
-              <Stat k="Equiv. mensual USD" v={`US$ ${Math.round(total_mensual_ars / tc_oficial).toLocaleString('es-AR')}`}
+              <Stat k="Equiv. mensual USD" v={`US$ ${(total_mensual_ars / tc_oficial).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
                 sub={`TC $${tc_oficial.toLocaleString('es-AR')}${tc_fecha ? (tc_es_hoy ? ' · hoy' : ` · ${tc_fecha}`) : ''}`} />
             )}
           </div>
@@ -170,7 +170,7 @@ export default function RecurrentesView({
           {/* Falta pagar */}
           {fijos.pendientes.length > 0 && (
             <Card>
-              <SectionHeader title="Falta pagar" count={fijos.pendientes.length} right={formatARS(fijos.total_pendiente_ars)} rightTone="crit" />
+              <SectionHeader title="Falta pagar" count={fijos.pendientes.length} right={formatARS(fijos.total_pendiente_ars, { exacto: true })} rightTone="crit" />
               <div className="divide-y divide-border/70">
                 {fijos.pendientes.map(f => (
                   <FijoRow key={f.id} f={f} rec={recById.get(f.id)} variant="pendiente"
@@ -183,7 +183,7 @@ export default function RecurrentesView({
           {/* Pagados */}
           {fijos.pagados.length > 0 && (
             <Card>
-              <SectionHeader title={`Pagados en ${mesLabel.split(' ')[0]}`} count={fijos.pagados.length} right={formatARS(fijos.total_pagado_ars)} rightTone="good" />
+              <SectionHeader title={`Pagados en ${mesLabel.split(' ')[0]}`} count={fijos.pagados.length} right={formatARS(fijos.total_pagado_ars, { exacto: true })} rightTone="good" />
               <div className="divide-y divide-border/70">
                 {fijos.pagados.map(f => (
                   <FijoRow key={f.id} f={f} rec={recById.get(f.id)} variant="pagado"
@@ -224,7 +224,7 @@ export default function RecurrentesView({
                     <div key={cat}>
                       <div className="flex justify-between text-[13px] mb-1.5">
                         <span className="text-foreground/80">{cat}</span>
-                        <span className="font-medium text-foreground tabular">{formatARS(total)} <span className="text-muted-foreground font-normal">{pct}%</span></span>
+                        <span className="font-medium text-foreground tabular">{formatARS(total, { exacto: true })} <span className="text-muted-foreground font-normal">{pct}%</span></span>
                       </div>
                       <div className="h-1.5 bg-muted rounded-full overflow-hidden"><div className="h-full bg-primary rounded-full" style={{ width: `${pct}%` }} /></div>
                     </div>
@@ -278,8 +278,8 @@ function FijoRow({ f, rec, variant, onEdit, onPay, nextMesCorto }: {
   const info = f ? vencInfo(f.dias_para_vencimiento) : vencInfo(rec.dias_para_vencimiento)
   const stripe = variant === 'pagado' ? 'paid' : variant === 'pendiente' ? info.tone : 'muted'
   const montoStr = (rec.ultimo_moneda ?? rec.moneda) === 'USD'
-    ? `US$ ${(rec.ultimo_monto_original ?? rec.monto_original).toLocaleString('es-AR', { minimumFractionDigits: 2 })}`
-    : formatARS((f?.monto_ars) ?? rec.ultimo_monto_original ?? rec.monto_original)
+    ? `US$ ${(rec.ultimo_monto_original ?? rec.monto_original).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    : formatARS((f?.monto_ars) ?? rec.ultimo_monto_original ?? rec.monto_original, { exacto: true })
 
   return (
     <div className={cn('flex items-center gap-4 px-5 py-4', variant === 'pagado' && 'opacity-[0.82]')}>
@@ -318,7 +318,7 @@ function FijoRow({ f, rec, variant, onEdit, onPay, nextMesCorto }: {
       <div className="w-28 text-right flex-shrink-0">
         <p className="text-sm font-semibold text-foreground tabular">{montoStr}</p>
         {(rec.frecuencia !== 'mensual' || (rec.ultimo_moneda ?? rec.moneda) === 'USD') && (
-          <p className="text-[11px] text-muted-foreground tabular">≈ {formatARS(rec.mensual_ars)}/mes</p>
+          <p className="text-[11px] text-muted-foreground tabular">≈ {formatARS(rec.mensual_ars, { exacto: true })}/mes</p>
         )}
       </div>
 

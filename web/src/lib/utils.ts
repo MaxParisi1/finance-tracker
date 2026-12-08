@@ -23,12 +23,17 @@ export const MEDIO_PAGO_LABELS: Record<string, string> = {
   transferencia: 'Transferencia',
 }
 
-export function formatARS(amount: number): string {
+/**
+ * Pesos con separadores argentinos. Por defecto sin centavos; con `exacto`
+ * muestra siempre los dos decimales (para saber cuánto transferir justo).
+ */
+export function formatARS(amount: number, { exacto = false }: { exacto?: boolean } = {}): string {
+  const decimales = exacto ? 2 : 0
   return new Intl.NumberFormat('es-AR', {
     style: 'currency',
     currency: 'ARS',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
+    minimumFractionDigits: decimales,
+    maximumFractionDigits: decimales,
   }).format(amount)
 }
 

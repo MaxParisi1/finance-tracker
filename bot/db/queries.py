@@ -665,3 +665,116 @@ def movimiento_consumo_por_cupon(resumen_id: str, cupon: str | None) -> dict | N
 
 def actualizar_gasto(gasto_id: str, campos: dict) -> None:
     get_client().table("gastos").update(campos).eq("id", gasto_id).execute()
+
+
+# ──────────────────────────────────────────────
+# Transferencias (migración 021)
+# ──────────────────────────────────────────────
+
+def emails_de_transferencias(message_ids: list[str]) -> set[str]:
+    """De esos mails, cuáles ya tienen su transferencia guardada."""
+    vistos: set[str] = set()
+    for i in range(0, len(message_ids), 100):  # el filtro viaja en la URL
+        res = (
+            get_client().table("transferencias").select("email_message_id")
+            .in_("email_message_id", message_ids[i:i + 100]).execute()
+        )
+        vistos |= {r["email_message_id"] for r in res.data}
+    return vistos
+
+
+def insertar_transferencia(fila: dict) -> dict:
+    return get_client().table("transferencias").insert(fila).execute().data[0]
+
+
+def obtener_transferencia(transferencia_id: str) -> dict | None:
+    res = get_client().table("transferencias").select("*").eq("id", transferencia_id).execute()
+    return res.data[0] if res.data else None
+
+
+def actualizar_transferencia(transferencia_id: str, campos: dict) -> None:
+    get_client().table("transferencias").update(campos).eq("id", transferencia_id).execute()
+
+
+def transferencias_sin_preguntar() -> list[dict]:
+    return (
+        get_client().table("transferencias").select("*")
+        .eq("estado", "pendiente").is_("preguntada_at", "null")
+        .order("fecha").execute().data
+    )
+
+
+def gastos_con_transferencia(gasto_ids: list[str]) -> set[str]:
+    """De esos gastos, cuáles ya son de otra transferencia."""
+    if not gasto_ids:
+        return set()
+    res = (
+        get_client().table("transferencias").select("gasto_id")
+        .in_("gasto_id", gasto_ids).execute()
+    )
+    return {r["gasto_id"] for r in res.data}
+
+
+def ultimo_gasto_a_cuil(cuil: str) -> dict | None:
+    """El último gasto que salió de una transferencia a ese CUIL."""
+    res = (
+        get_client().table("transferencias").select("gasto_id")
+        .eq("cuil", cuil).not_.is_("gasto_id", "null")
+        .order("fecha", desc=True).limit(1).execute()
+    )
+    return obtener_gasto_por_id(res.data[0]["gasto_id"]) if res.data else None
+
+
+def obtener_regla_transferencia(cuil: str) -> dict | None:
+    res = get_client().table("reglas_transferencia").select("*").eq("cuil", cuil).execute()
+    return res.data[0] if res.data else None
+
+
+def guardar_regla_transferencia(regla: dict) -> None:
+    get_client().table("reglas_transferencia").upsert(regla, on_conflict="cuil").execute()
+
+
+# ──────────────────────────────────────────────
+# Planes en UVA (migración 021)
+# ──────────────────────────────────────────────
+
+def planes_en_uva() -> list[dict]:
+    """Planes activos con su cantidad de UVA: [{plan_id, cuota_uva, planes_cuota: {...}}]."""
+    res = get_client().table("planes_uva").select("*, planes_cuota(*)").execute()
+    return [r for r in res.data if (r.get("planes_cuota") or {}).get("activo")]
+
+
+def actualizar_cuota_uva(plan_id: str, cuota_uva: float) -> None:
+    from datetime import datetime, timezone
+    get_client().table("planes_uva").update(
+        {"cuota_uva": cuota_uva, "updated_at": datetime.now(timezone.utc).isoformat()}
+    ).eq("plan_id", plan_id).execute()
+
+
+def actualizar_plan_cuota(plan_id: str, campos: dict) -> None:
+    get_client().table("planes_cuota").update(campos).eq("id", plan_id).execute()
+
+
+def gastos_de_plan(descripcion: str, desde: str, hasta: str) -> list[dict]:
+    """Cuotas registradas de un plan en [desde, hasta], la más nueva primero."""
+    return (
+        get_client().table("gastos").select("id, fecha, monto_original")
+        .eq("descripcion", descripcion).is_("deleted_at", "null")
+        .gte("fecha", desde).lte("fecha", hasta)
+        .order("fecha", desc=True).execute().data
+    )
+
+
+def resumen_subido(cuenta: str, vencimiento: str) -> bool:
+    """True si ya se subió el resumen de esa cuenta con ese vencimiento."""
+    res = (
+        get_client().table("resumenes_tarjeta").select("id, tarjetas!inner(cuenta)")
+        .eq("tarjetas.cuenta", cuenta).eq("vencimiento", vencimiento)
+        .limit(1).execute()
+    )
+    return bool(res.data)
+
+
+def cuentas_de_tarjetas() -> list[dict]:
+    """Tarjetas con número de cuenta, que es lo que identifica a un resumen."""
+    return get_client().table("tarjetas").select("nombre, cuenta").not_.is_("cuenta", "null").execute().data

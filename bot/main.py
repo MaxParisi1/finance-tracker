@@ -8,7 +8,8 @@ recordatorios (ver start_gmail_polling): tiene que estar corriendo siempre,
 aunque nadie le escriba.
 
 Por Telegram el bot es un canal de salida (notificaciones y alertas) más tres
-entradas puntuales: los botones de confirmación de recurrentes, el archivado de
+entradas puntuales: los botones de sus preguntas (recurrentes, transferencias,
+hipoteca), el archivado de
 facturas en PDF y los comandos. El agente conversacional se eliminó — no se
 usaba y era la última atadura a la API de Gemini. Si alguna vez hace falta,
 está en el historial: `git show 944b1f3:bot/agent.py`.
@@ -30,6 +31,7 @@ from telegram.ext import (
 )
 
 from bot.gmail_poller import start_gmail_polling
+from bot.tools import hipoteca, transferencias
 from bot.tools import recurrentes_matcher as matcher
 
 logging.basicConfig(
@@ -81,6 +83,9 @@ async def help_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "*Lo que hago solo:*\n"
         "• Registro los gastos que llegan por email del banco\n"
         "• Te aviso si un gasto puede ser un recurrente\n"
+        "• Leo tus transferencias de BBVA y te pregunto las que no conozco\n"
+        "• Registro la cuota de la hipoteca con la UVA del día\n"
+        "• Te aviso cuando hay un resumen de tarjeta para bajar\n"
         "• Te alerto si un email no se pudo procesar\n\n"
         "Para cargar un gasto a mano o ver reportes, usá el dashboard web.",
         parse_mode="Markdown",
@@ -259,6 +264,29 @@ async def match_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
     await query.edit_message_text(text=texto, parse_mode="Markdown")
 
 
+async def respuesta_callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """
+    Botones de transferencias ("tr:") y de la cuota de la hipoteca ("hi:").
+
+    Si algo falla el mensaje queda con sus botones, para poder tocarlos de nuevo.
+    """
+    if not _is_authorized(update):
+        return
+    query = update.callback_query
+    await query.answer()
+    modulo = transferencias if query.data.startswith("tr:") else hipoteca
+    try:
+        texto = await asyncio.to_thread(modulo.procesar_callback, query.data)
+    except Exception:
+        logger.exception("Falló el botón %s", query.data)
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text="No pude completar eso. Tocá el botón de nuevo en un rato.",
+        )
+        return
+    await query.edit_message_text(text=texto, parse_mode="Markdown")
+
+
 # ──────────────────────────────────────────────
 # Main
 # ──────────────────────────────────────────────
@@ -276,11 +304,12 @@ async def _run() -> None:
     app.add_handler(CommandHandler("start", start_handler))
     app.add_handler(CommandHandler("help", help_handler))
     app.add_handler(CallbackQueryHandler(match_callback_handler, pattern=r"^mr:"))
+    app.add_handler(CallbackQueryHandler(respuesta_callback_handler, pattern=r"^(tr|hi):"))
     app.add_handler(MessageHandler(filters.Document.ALL, document_handler))
     app.add_handler(MessageHandler(filters.PHOTO, photo_handler))
     app.add_error_handler(error_handler)
     # Lo único que el bot procesa de entrada son documentos y los botones de
-    # recurrentes. El resto contesta qué sí puede hacer, en vez de ignorarlo.
+    # sus propias preguntas. El resto contesta qué sí puede hacer, en vez de ignorarlo.
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, sin_chat_handler))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, sin_chat_handler))
 

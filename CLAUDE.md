@@ -33,9 +33,12 @@ cambiaría.
 
 | Dónde | Qué |
 |---|---|
-| `bot/main.py` | Handlers de Telegram. Solo procesa documentos (PDF, imagen o foto) y los botones de recurrentes; no hay chat. |
+| `bot/main.py` | Handlers de Telegram. Solo procesa documentos (PDF, imagen o foto) y los botones de sus preguntas; no hay chat. |
 | `bot/gmail_poller.py` | Mails de bancos y tarjetas → gastos (regex primero, LLM de respaldo). |
 | `bot/facturas_poller.py` | Mails de aviso de factura → fila en `facturas` + PDF a Drive cuando se puede bajar. |
+| `bot/bbva_poller.py` | Mails de la cuenta de BBVA: transferencias y resumen de tarjeta disponible. Busca por remitente y asunto, no por etiqueta ni "no leído" (el usuario los abre antes que el bot). |
+| `bot/tools/transferencias.py` | Qué hacer con cada transferencia, según la regla de su CUIL (`reglas_transferencia`). Sin regla, pregunta. Las reglas llevan CUIL de terceros: van en la base, nunca en el repo. |
+| `bot/tools/hipoteca.py` | Cuota de la hipoteca = UVA fijas (`planes_uva`) × UVA del día (`uva.py`, API del BCRA). La registra el día 10; si el usuario corrige una cuota, la siguiente sale de la corregida. |
 | `bot/tools/documentos.py` | Identifica un documento suelto: servicio, tipo (factura/comprobante), monto y fecha. De una imagen o un PDF escaneado el modelo de visión solo transcribe el texto; la identificación es la misma. |
 | `bot/tools/conciliacion.py` | Elige a qué factura pendiente corresponde un documento. |
 | `bot/tools/archivado.py` | Orquesta: Drive + fila en `archivos_drive` + gasto + saldar la factura. |

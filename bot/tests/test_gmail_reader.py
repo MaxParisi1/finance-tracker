@@ -116,3 +116,27 @@ def test_cae_a_html_si_no_hay_plano():
 @pytest.mark.unit
 def test_sin_cuerpo_devuelve_vacio():
     assert _extract_body(_parte("multipart/mixed", partes=[])) == ""
+
+
+# ──────────────────────────────────────────────
+# Búsqueda por consulta (mails sin etiqueta propia)
+# ──────────────────────────────────────────────
+
+@pytest.mark.unit
+def test_buscar_emails_recorre_las_paginas_y_no_baja_los_ya_vistos():
+    from unittest.mock import MagicMock, patch
+
+    from bot.tools import gmail_reader
+
+    service = MagicMock()
+    mensajes = service.users.return_value.messages.return_value
+    mensajes.list.return_value.execute.side_effect = [
+        {"messages": [{"id": "3"}, {"id": "2"}], "nextPageToken": "p2"}, {"messages": [{"id": "1"}]},
+    ]
+    with patch.object(gmail_reader, "_get_credentials"), \
+         patch.object(gmail_reader, "build", return_value=service), \
+         patch.object(gmail_reader, "_leer_mensaje", side_effect=lambda _s, i: {"id": i}):
+        emails = gmail_reader.buscar_emails("from:x", lambda ids: {"2"} & set(ids))
+
+    assert [e["id"] for e in emails] == ["1", "3"]
+    mensajes.modify.assert_not_called()

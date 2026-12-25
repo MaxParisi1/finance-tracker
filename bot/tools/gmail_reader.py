@@ -7,6 +7,7 @@ import base64
 import logging
 import os
 import re
+from collections.abc import Callable
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -53,39 +54,67 @@ def get_unread_bank_emails(label_name: str = LABEL_NAME) -> list[dict]:
         maxResults=10,
     ).execute()
 
-    emails = []
-    for msg_ref in result.get("messages", []):
-        msg = service.users().messages().get(
-            userId="me", id=msg_ref["id"], format="full"
+    return [_leer_mensaje(service, ref["id"]) for ref in result.get("messages", [])]
+
+
+def buscar_emails(consulta: str, excluir: Callable[[list[str]], set[str]]) -> list[dict]:
+    """
+    Mails que cumplen una búsqueda de Gmail, del más viejo al más nuevo.
+
+    A diferencia de las etiquetas de consumos, no usa "no leído" como cola ni
+    marca nada: son mails de la bandeja del usuario, que puede abrirlos antes
+    que el bot. Quien llama sabe cuáles ya procesó: `excluir` recibe los ids
+    encontrados y devuelve los que no hace falta bajar.
+    """
+    service = build("gmail", "v1", credentials=_get_credentials(), cache_discovery=False)
+
+    ids: list[str] = []
+    pagina = None
+    while True:
+        res = service.users().messages().list(
+            userId="me", q=consulta, maxResults=100, pageToken=pagina,
         ).execute()
+        ids += [m["id"] for m in res.get("messages", [])]
+        pagina = res.get("nextPageToken")
+        if not pagina:
+            break
 
-        # Si vino reenviado como adjunto, se trabaja sobre el mensaje original.
-        payload = desanidar_reenvio(msg["payload"])
-        externos = {h["name"]: h["value"] for h in msg["payload"].get("headers", [])}
-        headers = {h["name"]: h["value"] for h in payload.get("headers", [])} or externos
-        body = _extract_body(payload)
+    if not ids:
+        return []
+    vistos = excluir(ids)
+    return [_leer_mensaje(service, i) for i in reversed(ids) if i not in vistos]
 
-        emails.append({
-            "id": msg["id"],
-            "from": headers.get("From", "") or externos.get("From", ""),
-            "subject": headers.get("Subject", "") or externos.get("Subject", ""),
-            "date": headers.get("Date", "") or externos.get("Date", ""),
-            "body": body,
-            # HTML crudo: los mails de expensas traen los links a los PDFs en
-            # atributos href que se pierden al convertir a texto.
-            "html": _find_part(payload, "text/html"),
-            # Cabeceras del mensaje y del sobre externo: con reenvío el emisor
-            # real puede quedar solo en una de ellas.
-            "remitentes_alternativos": [
-                v for v in (
-                    {**externos, **headers}.get(h, "")
-                    for h in ("Reply-To", "X-Forwarded-For", "X-Original-From",
-                              "Return-Path", "Sender", "X-Original-Sender", "From")
-                ) if v
-            ],
-        })
 
-    return emails
+def _leer_mensaje(service, message_id: str) -> dict:
+    """Baja un mensaje y arma el dict que consumen los pollers."""
+    msg = service.users().messages().get(
+        userId="me", id=message_id, format="full"
+    ).execute()
+
+    # Si vino reenviado como adjunto, se trabaja sobre el mensaje original.
+    payload = desanidar_reenvio(msg["payload"])
+    externos = {h["name"]: h["value"] for h in msg["payload"].get("headers", [])}
+    headers = {h["name"]: h["value"] for h in payload.get("headers", [])} or externos
+
+    return {
+        "id": msg["id"],
+        "from": headers.get("From", "") or externos.get("From", ""),
+        "subject": headers.get("Subject", "") or externos.get("Subject", ""),
+        "date": headers.get("Date", "") or externos.get("Date", ""),
+        "body": _extract_body(payload),
+        # HTML crudo: los mails de expensas traen los links a los PDFs en
+        # atributos href que se pierden al convertir a texto.
+        "html": _find_part(payload, "text/html"),
+        # Cabeceras del mensaje y del sobre externo: con reenvío el emisor
+        # real puede quedar solo en una de ellas.
+        "remitentes_alternativos": [
+            v for v in (
+                {**externos, **headers}.get(h, "")
+                for h in ("Reply-To", "X-Forwarded-For", "X-Original-From",
+                          "Return-Path", "Sender", "X-Original-Sender", "From")
+            ) if v
+        ],
+    }
 
 
 def mark_as_read(message_id: str) -> None:

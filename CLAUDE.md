@@ -39,6 +39,7 @@ cambiaría.
 | `bot/bbva_poller.py` | Mails de la cuenta de BBVA: transferencias y resumen de tarjeta disponible. Busca por remitente y asunto, no por etiqueta ni "no leído" (el usuario los abre antes que el bot). |
 | `bot/tools/transferencias.py` | Qué hacer con cada transferencia, según la regla de su CUIL (`reglas_transferencia`). Sin regla, pregunta. Las reglas llevan CUIL de terceros: van en la base, nunca en el repo. |
 | `bot/tools/hipoteca.py` | Cuota de la hipoteca = UVA fijas (`planes_uva`) × UVA del día (`uva.py`, API del BCRA). La registra el día 10; si el usuario corrige una cuota, la siguiente sale de la corregida. |
+| `bot/tools/cuotas.py` | Registra los planes de cuotas al vencer: los fijos por su importe y el seguro de la hipoteca como resto del débito que avisa BBVA (total − cuota). El botón de la web queda de respaldo y comparte la `fuente` para no duplicar. |
 | `bot/tools/documentos.py` | Identifica un documento suelto: servicio, tipo (factura/comprobante), monto y fecha. De una imagen o un PDF escaneado el modelo de visión solo transcribe el texto; la identificación es la misma. |
 | `bot/tools/conciliacion.py` | Elige a qué factura pendiente corresponde un documento. |
 | `bot/tools/archivado.py` | Orquesta: Drive + fila en `archivos_drive` + gasto + saldar la factura. |

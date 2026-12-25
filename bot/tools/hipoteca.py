@@ -23,13 +23,13 @@ from bot.db import queries
 from bot.tools.alertas import alertar_error, escapar_md
 from bot.tools.gastos import guardar_gasto
 from bot.tools.montos import formatear_monto_ar
-from bot.tools.recordatorios import HORA_ENVIO, ZONA
+from bot.tools.recordatorios import ZONA
 from bot.tools.uva import valor_uva
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["Cuota", "CuotaDudosa", "calcular_cuota", "loop_hipoteca", "procesar_callback",
-           "registrar_cuota", "revisar_planes"]
+__all__ = ["Cuota", "CuotaDudosa", "avanzar_plan", "calcular_cuota", "cuotas_cargadas",
+           "procesar_callback", "registrar_cuota", "revisar_planes"]
 
 FUENTE = "plan_cuota_uva"
 CLAVE_AVISOS = "hipoteca_avisos"
@@ -41,7 +41,6 @@ DIAS_ADELANTO = 5        # una cuota puede figurar hasta estos días antes de ve
 PARECIDO = 0.10          # cuánto puede diferir un gasto que quizás sea la cuota
 TOLERANCIA_PESOS = 1.0   # el banco redondea capital e interés por separado
 CAMBIO_MAXIMO = 0.5      # una "corrección" más grande que esto parece un error de tipeo
-INTERVALO = 1800
 
 
 class CuotaDudosa(ValueError):
@@ -81,11 +80,12 @@ def _vencimiento_pagado(fecha: date, dia_del_mes: int) -> date:
     return vto
 
 
-def _cuota_cargada(plan: dict, vto: date) -> bool:
-    return bool(queries.gastos_de_plan(
+def cuotas_cargadas(plan: dict, vto: date) -> list[dict]:
+    """Los gastos que son la cuota de ese vencimiento, aunque tengan otro día."""
+    return queries.gastos_de_plan(
         plan["descripcion"], (vto - timedelta(days=DIAS_ADELANTO)).isoformat(),
         _fin_de_mes(vto).isoformat(),
-    ))
+    )
 
 
 def _gasto_parecido(cuota: "Cuota") -> dict | None:
@@ -138,7 +138,7 @@ def registrar_cuota(fila: dict, hoy: date) -> Cuota | None:
     vto = date.fromisoformat(plan["proximo_vencimiento"])
     cuota = None
 
-    if not _cuota_cargada(plan, vto):
+    if not cuotas_cargadas(plan, vto):
         cuota = calcular_cuota(fila, hoy)
         if cuota.recalibrada:
             queries.actualizar_cuota_uva(fila["plan_id"], cuota.cuota_uva)
@@ -150,7 +150,7 @@ def registrar_cuota(fila: dict, hoy: date) -> Cuota | None:
         )
 
     try:
-        _avanzar_plan(plan, vto)
+        avanzar_plan(plan, vto)
     except Exception:
         if cuota is None:
             raise
@@ -159,7 +159,7 @@ def registrar_cuota(fila: dict, hoy: date) -> Cuota | None:
     return cuota
 
 
-def _avanzar_plan(plan: dict, vto: date) -> None:
+def avanzar_plan(plan: dict, vto: date) -> None:
     siguiente = plan["cuota_actual"] + 1
     if siguiente > plan["cuotas_total"]:
         queries.actualizar_plan_cuota(plan["id"], {"activo": False})
@@ -215,7 +215,7 @@ async def _revisar_plan(bot, chat_id: int, fila: dict, hoy: date) -> None:
     if faltan > DIAS_ANTICIPO:
         return
 
-    if faltan <= 0 and await asyncio.to_thread(_cuota_cargada, plan, vto):
+    if faltan <= 0 and await asyncio.to_thread(cuotas_cargadas, plan, vto):
         await asyncio.to_thread(registrar_cuota, fila, hoy)  # solo avanza el plan
         return
 
@@ -274,18 +274,6 @@ async def revisar_planes(bot, chat_id: int, hoy: date) -> None:
                                 exc=exc, clave=f"hipoteca:{fila['plan_id']}")
 
 
-async def loop_hipoteca(bot, chat_id: int) -> None:
-    """Revisa cada media hora, desde las 9. Lo que ya se hizo no se repite."""
-    while True:
-        try:
-            ahora = datetime.now(ZONA)
-            if ahora.hour >= HORA_ENVIO:
-                await revisar_planes(bot, chat_id, ahora.date())
-        except Exception:
-            logger.exception("Error en el loop de la hipoteca")
-        await asyncio.sleep(INTERVALO)
-
-
 def procesar_callback(data: str, hoy: date | None = None) -> str:
     """Resuelve un botón "hi:{accion}:{plan_id}:{AAAAMMDD}"."""
     partes = data.split(":")
@@ -308,7 +296,7 @@ def procesar_callback(data: str, hoy: date | None = None) -> str:
                 f"Hasta entonces no calculo las siguientes.")
 
     if accion == "y":
-        _avanzar_plan(fila["planes_cuota"], vto)
+        avanzar_plan(fila["planes_cuota"], vto)
         return f"Listo, la cuota del {vto:%d/%m} queda como cargada. No creé otro gasto."
 
     cuota = registrar_cuota(fila, hoy)

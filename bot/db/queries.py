@@ -751,6 +751,14 @@ def actualizar_cuota_uva(plan_id: str, cuota_uva: float) -> None:
     ).eq("plan_id", plan_id).execute()
 
 
+def planes_cuota_vencidos(hoy: str) -> list[dict]:
+    return (
+        get_client().table("planes_cuota").select("*")
+        .eq("activo", True).lte("proximo_vencimiento", hoy)
+        .order("proximo_vencimiento").execute().data
+    )
+
+
 def actualizar_plan_cuota(plan_id: str, campos: dict) -> None:
     get_client().table("planes_cuota").update(campos).eq("id", plan_id).execute()
 

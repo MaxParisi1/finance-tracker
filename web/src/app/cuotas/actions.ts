@@ -150,6 +150,18 @@ export async function registrarPagoCuotaAction(
   const supabase = getSupabaseServer()
   const moneda = fields.moneda.toUpperCase()
 
+  // El bot también registra cuotas: con esta pantalla abierta desde antes, la
+  // que se está por cargar puede estar ya hecha.
+  const { data: vigente, error: errVigente } = await supabase
+    .from('planes_cuota')
+    .select('cuota_actual, activo')
+    .eq('id', planId)
+    .single()
+  if (errVigente) throw new Error(errVigente.message)
+  if (!vigente.activo || vigente.cuota_actual !== fields.cuotaActual) {
+    throw new Error('Esa cuota ya estaba registrada. Recargá la página.')
+  }
+
   const tc = moneda === 'USD' ? ((await getTipoCambioActual('oficial'))?.valor ?? 1) : 1
   const monto_ars = moneda === 'USD' ? Math.round(fields.monto * tc) : fields.monto
 

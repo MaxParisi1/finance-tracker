@@ -84,7 +84,7 @@ async def help_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "• Registro los gastos que llegan por email del banco\n"
         "• Te aviso si un gasto puede ser un recurrente\n"
         "• Leo tus transferencias de BBVA y te pregunto las que no conozco\n"
-        "• Registro la cuota de la hipoteca con la UVA del día\n"
+        "• Registro solo las cuotas que vencen, con la hipoteca y su seguro\n"
         "• Te aviso cuando hay un resumen de tarjeta para bajar\n"
         "• Te alerto si un email no se pudo procesar\n\n"
         "Para cargar un gasto a mano o ver reportes, usá el dashboard web.",

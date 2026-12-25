@@ -1,5 +1,6 @@
 """
-Lectura de los avisos de avisos@bbva.com.ar: transferencias y resumen disponible.
+Lectura de los avisos de avisos@bbva.com.ar: transferencias, resumen disponible
+y débito del préstamo.
 
 Solo texto → datos, sin base ni Telegram. Son mails de plantilla fija, así que
 van por regex y sin LLM: si BBVA cambia el formato se rechaza el mail y se
@@ -13,8 +14,8 @@ from datetime import date, time
 
 from bot.tools.montos import MontoInvalido, parse_fecha_ar, parse_monto_ar
 
-__all__ = ["FormatoDesconocido", "ResumenDisponible", "Transferencia",
-           "parsear_resumen_disponible", "parsear_transferencia", "texto_plano"]
+__all__ = ["DebitoPrestamo", "FormatoDesconocido", "ResumenDisponible", "Transferencia",
+           "parsear_debito_prestamo", "parsear_resumen_disponible", "parsear_transferencia", "texto_plano"]
 
 
 class FormatoDesconocido(ValueError):
@@ -40,6 +41,12 @@ class ResumenDisponible:
     saldo_ars: float
     saldo_usd: float
     pago_minimo: float
+
+
+@dataclass(frozen=True)
+class DebitoPrestamo:
+    monto: float        # cuota del crédito + seguro de incendio, todo junto
+    vencimiento: date
 
 
 def texto_plano(cuerpo_html: str) -> str:
@@ -69,6 +76,22 @@ _RESUMEN_RE = re.compile(
     r"Saldo en d[óo]lares (?P<usd>-?[\d.]+,\d{2}) "
     r"Pago m[íi]nimo (?P<minimo>-?[\d.]+,\d{2})"
 )
+
+
+_PRESTAMO_RE = re.compile(
+    r"La cuota \d+ de su pr[ée]stamo hipotecario \S+, por ars (?P<monto>[\d.]+,\d{2}), "
+    r"vence el (?P<vencimiento>\d{2}/\d{2}/\d{4})"
+)
+
+
+def parsear_debito_prestamo(cuerpo: str) -> DebitoPrestamo:
+    m = _PRESTAMO_RE.search(texto_plano(cuerpo))
+    if not m:
+        raise FormatoDesconocido("no encontré la cuota del préstamo en el mail")
+    try:
+        return DebitoPrestamo(parse_monto_ar(m["monto"]), parse_fecha_ar(m["vencimiento"]))
+    except (MontoInvalido, ValueError) as e:
+        raise FormatoDesconocido(str(e)) from e
 
 
 def parsear_transferencia(cuerpo_html: str) -> Transferencia:

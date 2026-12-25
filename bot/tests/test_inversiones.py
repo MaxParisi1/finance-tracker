@@ -146,12 +146,15 @@ def test_sin_ningun_precio_no_inventa_un_valor():
 # ── Poller ──
 
 class Entorno:
-    def __init__(self, mails=(), valuada_hace=0, guardadas=(), viejos=()):
+    def __init__(self, mails=(), retiros=(), valuada_hace=0, guardadas=(), viejos=()):
         q, m = "bot.balanz_poller.queries.", "bot.balanz_poller."
         self._p = {
-            "buscar": patch(m + "buscar_emails", return_value=list(mails)),
+            "buscar": patch(
+                m + "buscar_emails",
+                side_effect=lambda q, _: list(retiros if "Recibiste" in q else mails)),
             "insertar": patch(q + "insertar_operaciones"),
             "leer": patch(q + "leer_estado", return_value={"epoch": 10_000 - valuada_hace}),
+            "retiro": patch(q + "insertar_retiro"),
             "del_dia": patch(q + "operaciones_del_dia", return_value=list(guardadas)),
             "guardar": patch(q + "guardar_estado"),
             "alerta": patch(m + "alertar_error", new=AsyncMock()),
@@ -257,3 +260,32 @@ def test_un_boleto_reenviado_con_otros_datos_no_pisa_el_guardado():
         asyncio.run(balanz_poller.poll_balanz_once(AsyncMock(), 1))
     env.insertar.assert_not_called()
     env.alerta.assert_called_once()
+
+
+# ── Retiros ──
+
+def mail_recibida(origen="BALANZ CAPITAL VALORES S.", monto="100.000,39", fecha="05/11/2026"):
+    return (f"<p>Te informamos que recibiste una transferencia en tu cuenta CA $ ***000/0 de:</p>"
+            f"<td>Titular de la cuenta</td><td>{origen}</td><td>Importe</td><td>$ {monto}</td>"
+            f"<td>Cuenta de origen</td><td>200000000000</td><td>Fecha</td><td>{fecha}</td><a>Ir a Banca</a>")
+
+
+@pytest.mark.unit
+def test_un_retiro_se_guarda_y_se_avisa():
+    """Bug real: los aportes sumaban lo transferido a Balanz sin restar lo que volvió."""
+    bot = AsyncMock()
+    with Entorno(retiros=[_email("r1", mail_recibida())]) as env:
+        assert asyncio.run(balanz_poller.poll_balanz_once(bot, 1)) is True
+    env.retiro.assert_called_once_with(
+        {"email_message_id": "r1", "fecha": "2026-11-05", "monto": 100000.39})
+    assert "Retiro" in bot.send_message.call_args.kwargs["text"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("html", [
+    mail_recibida(origen="OTRA PERSONA"), mail_recibida(monto="0,00"), "<p>otra cosa</p>"])
+def test_un_retiro_dudoso_no_se_guarda(html):
+    with Entorno(retiros=[_email("r1", html)]) as env:
+        asyncio.run(balanz_poller.poll_balanz_once(AsyncMock(), 1))
+    env.retiro.assert_not_called()
+    env.atascado.assert_called_once()

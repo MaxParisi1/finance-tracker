@@ -17,7 +17,7 @@ from bot.tools import estado, inversiones
 from bot.tools.alertas import alertar_error, escapar_md
 from bot.tools.gmail_reader import buscar_emails
 from bot.tools.inversiones import Operacion
-from bot.tools.mails_bbva import FormatoDesconocido
+from bot.tools.mails_bbva import FormatoDesconocido, parsear_transferencia_recibida
 from bot.tools.montos import formatear_monto_ar
 from bot.tools.recordatorios import ZONA
 
@@ -28,6 +28,10 @@ CLAVE_VALUACION = "inversiones_valuacion"
 CLAVE_REPETIDOS = "balanz_mails_repetidos"
 SEGUNDOS_ENTRE_VALUACIONES = 3600
 DIAS_AVISO = 7      # más vieja que esto es carga histórica: no se avisa
+
+# Los retiros no los avisa Balanz sino BBVA, cuando la plata entra a la cuenta.
+_ORIGEN_RETIRO = "BALANZ CAPITAL VALORES"
+_Q_RETIROS = f'from:avisos@bbva.com.ar subject:"Recibiste una transferencia" "{_ORIGEN_RETIRO}"'
 
 _CONSULTA = 'from:boletos@balanz.com subject:"Resumen de boletos"'
 
@@ -93,6 +97,29 @@ def _toca_valuar() -> bool:
     return time.time() - ultima.get("epoch", 0) >= SEGUNDOS_ENTRE_VALUACIONES
 
 
+async def _revisar_retiros(bot, chat_id: int, hoy: date) -> None:
+    for email in await asyncio.to_thread(buscar_emails, _Q_RETIROS, queries.emails_de_retiros):
+        try:
+            t = parsear_transferencia_recibida(email["html"])
+            if not t.origen.upper().startswith(_ORIGEN_RETIRO):
+                raise FormatoDesconocido("la transferencia no viene de Balanz")
+            await asyncio.to_thread(queries.insertar_retiro, {
+                "email_message_id": email["id"], "fecha": t.fecha.isoformat(), "monto": t.monto})
+        except Exception as exc:
+            estado.anotar_atascado(NOMBRE_POLLER, email, "No pude leer el retiro")
+            await alertar_error(bot, chat_id, titulo="No pude leer un retiro de Balanz",
+                                contexto={"Fecha": email.get("date")}, exc=exc,
+                                clave=f"balanz:{email['id']}")
+            continue
+        if (hoy - t.fecha).days <= DIAS_AVISO:
+            try:
+                await bot.send_message(
+                    chat_id=chat_id, parse_mode="Markdown",
+                    text=f"💸 *Retiro de Balanz*\n• ${formatear_monto_ar(t.monto)} · {t.fecha:%d/%m}")
+            except Exception:
+                logger.exception("Guardé el retiro pero no pude avisarlo")
+
+
 async def poll_balanz_once(bot, chat_id: int) -> bool:
     """Un ciclo. False si no se pudo consultar Gmail o la base."""
     hoy = datetime.now(ZONA).date()
@@ -132,5 +159,11 @@ async def poll_balanz_once(bot, chat_id: int) -> bool:
                     clave="balanz:precios")
     except Exception:
         logger.exception("No pude actualizar la cartera")
+        return False
+
+    try:
+        await _revisar_retiros(bot, chat_id, hoy)
+    except Exception:
+        logger.exception("No pude buscar los retiros de Balanz")
         return False
     return True

@@ -1424,13 +1424,19 @@ export interface Tenencia {
   vencimiento: string | null
 }
 
+export interface AporteMes {
+  mes: string
+  aportado: number
+  retirado: number
+}
+
 export interface Inversiones {
   /** Fecha de la foto; null si el bot todavía no calculó ninguna. */
   fecha: string | null
   actualizado: string | null
   tenencias: Tenencia[]
-  /** Últimos 12 meses, del más nuevo al más viejo, solo los que tienen aportes. */
-  aportes: { mes: string; total: number }[]
+  /** Últimos 12 meses, del más nuevo al más viejo, solo los que tienen movimientos. */
+  aportes: AporteMes[]
 }
 
 export async function getInversiones(): Promise<Inversiones> {
@@ -1439,21 +1445,28 @@ export async function getInversiones(): Promise<Inversiones> {
   const inicio = new Date(ahora.getFullYear(), ahora.getMonth() - 11, 1)
   const desde = `${inicio.getFullYear()}-${String(inicio.getMonth() + 1).padStart(2, '0')}-01`
 
-  const [estado, transferencias] = await Promise.all([
+  const [estado, transferencias, retiros] = await Promise.all([
     supabase.from('bot_estado').select('valor, updated_at')
       .eq('clave', 'inversiones_valuacion').maybeSingle(),
     supabase.from('transferencias').select('fecha, monto')
-      .eq('estado', 'inversion').gte('fecha', desde).order('fecha', { ascending: false }),
+      .eq('estado', 'inversion').gte('fecha', desde),
+    supabase.from('retiros_inversion').select('fecha, monto').gte('fecha', desde),
   ])
   if (estado.error) throw estado.error
   if (transferencias.error) throw transferencias.error
+  if (retiros.error) throw retiros.error
 
-  const porMes = new Map<string, number>()
-  for (const t of transferencias.data ?? []) {
-    const mes = String(t.fecha).slice(0, 7)
-    porMes.set(mes, (porMes.get(mes) ?? 0) + Number(t.monto))
+  const porMes = new Map<string, AporteMes>()
+  const sumar = (filas: { fecha: string; monto: number }[], campo: 'aportado' | 'retirado') => {
+    for (const f of filas) {
+      const mes = f.fecha.slice(0, 7)
+      const actual = porMes.get(mes) ?? { mes, aportado: 0, retirado: 0 }
+      porMes.set(mes, { ...actual, [campo]: actual[campo] + Number(f.monto) })
+    }
   }
-  const aportes = Array.from(porMes, ([mes, total]) => ({ mes, total }))
+  sumar(transferencias.data ?? [], 'aportado')
+  sumar(retiros.data ?? [], 'retirado')
+  const aportes = Array.from(porMes.values()).sort((a, b) => b.mes.localeCompare(a.mes))
 
   const fecha: string | null = estado.data?.valor?.fecha ?? null
   if (!fecha) return { fecha: null, actualizado: null, tenencias: [], aportes }

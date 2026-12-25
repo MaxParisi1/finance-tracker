@@ -61,6 +61,7 @@ export default function InversionesView({
   const sinPrecio = tenencias.filter(t => t.valor_ars == null).map(t => t.ticker)
   const sinCosto = tenencias.filter(t => t.costo_ars == null).map(t => t.ticker)
   const precioViejo = tenencias.filter(t => t.precio_al && t.precio_al !== fecha).map(t => t.ticker)
+  const neto = aportes.reduce((s, a) => s + a.aportado - a.retirado, 0)
   const vencimientos = tenencias.filter(
     (t): t is Tenencia & { vencimiento: string } => t.vencimiento != null && t.vencimiento >= hoy,
   )
@@ -148,14 +149,26 @@ export default function InversionesView({
           {aportes.map(a => {
             const [anio, mes] = a.mes.split('-').map(Number)
             return (
-              <div key={a.mes} className="flex items-center justify-between px-4 py-3 text-sm">
-                <span className="text-foreground">{monthLabel(mes, anio)}</span>
-                <span className="font-medium text-foreground tabular">{formatARS(a.total)}</span>
+              <div key={a.mes} className="flex items-center justify-between gap-4 px-4 py-3 text-sm">
+                <div>
+                  <p className="text-foreground">{monthLabel(mes, anio)}</p>
+                  {a.retirado > 0 && (
+                    <p className="text-xs text-muted-foreground tabular">
+                      {a.aportado > 0 && `Pusiste ${formatARS(a.aportado)} · `}Retiraste {formatARS(a.retirado)}
+                    </p>
+                  )}
+                </div>
+                <span className="font-medium text-foreground tabular">{formatARS(a.aportado - a.retirado)}</span>
               </div>
             )
           })}
+          <div className="flex items-center justify-between px-4 py-3 text-sm font-semibold text-foreground">
+            <span>Total neto</span>
+            <span className="tabular">{formatARS(neto)}</span>
+          </div>
           <p className="px-4 py-3 text-xs text-muted-foreground">
-            Transferencias desde BBVA en los últimos 12 meses. No descuenta lo que hayas retirado.
+            Lo que pasaste de BBVA a Balanz menos lo que volvió, en los últimos 12 meses. No ve
+            movimientos en dólares ni con otras cuentas.
           </p>
         </Seccion>
       )}

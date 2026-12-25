@@ -15,7 +15,8 @@ from datetime import date, time
 from bot.tools.montos import MontoInvalido, parse_fecha_ar, parse_monto_ar
 
 __all__ = ["DebitoPrestamo", "FormatoDesconocido", "ResumenDisponible", "Transferencia",
-           "parsear_debito_prestamo", "parsear_resumen_disponible", "parsear_transferencia", "texto_plano"]
+           "TransferenciaRecibida", "parsear_debito_prestamo", "parsear_resumen_disponible",
+           "parsear_transferencia", "parsear_transferencia_recibida", "texto_plano"]
 
 
 class FormatoDesconocido(ValueError):
@@ -47,6 +48,13 @@ class ResumenDisponible:
 class DebitoPrestamo:
     monto: float        # cuota del crédito + seguro de incendio, todo junto
     vencimiento: date
+
+
+@dataclass(frozen=True)
+class TransferenciaRecibida:
+    origen: str
+    monto: float
+    fecha: date
 
 
 def texto_plano(cuerpo_html: str) -> str:
@@ -112,6 +120,27 @@ def parsear_transferencia(cuerpo_html: str) -> Transferencia:
         monto=monto, fecha=fecha, hora=hora, referencia=m["referencia"],
         motivo=m["motivo"], concepto=m["concepto"],
     )
+
+
+_RECIBIDA_RE = re.compile(
+    r"Titular de la cuenta (?P<origen>.{1,120}?) "
+    r"Importe \$ ?(?P<monto>[\d.]+,\d{2}) "
+    r"Cuenta de origen \d+ "
+    r"Fecha (?P<fecha>\d{2}/\d{2}/\d{4})"
+)
+
+
+def parsear_transferencia_recibida(cuerpo_html: str) -> TransferenciaRecibida:
+    m = _RECIBIDA_RE.search(texto_plano(cuerpo_html))
+    if not m:
+        raise FormatoDesconocido("no encontré los datos de la transferencia recibida")
+    try:
+        monto, fecha = parse_monto_ar(m["monto"]), parse_fecha_ar(m["fecha"])
+    except (MontoInvalido, ValueError) as e:
+        raise FormatoDesconocido(str(e)) from e
+    if monto <= 0:
+        raise FormatoDesconocido(f"importe inesperado: {m['monto']}")
+    return TransferenciaRecibida(origen=m["origen"].strip(), monto=monto, fecha=fecha)
 
 
 def parsear_resumen_disponible(cuerpo_html: str) -> ResumenDisponible:

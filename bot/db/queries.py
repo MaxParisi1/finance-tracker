@@ -851,3 +851,19 @@ def guardar_tenencias(fecha: str, filas: list[dict]) -> None:
     for sobrante in {r["ticker"] for r in guardadas.data} - vigentes:
         (get_client().table("tenencias_diarias").delete()
          .eq("fecha", fecha).eq("ticker", sobrante).execute())
+
+
+def emails_de_retiros(message_ids: list[str]) -> set[str]:
+    """De esos mails, cuáles ya tienen su retiro guardado."""
+    vistos: set[str] = set()
+    for i in range(0, len(message_ids), 100):
+        res = (
+            get_client().table("retiros_inversion").select("email_message_id")
+            .in_("email_message_id", message_ids[i:i + 100]).execute()
+        )
+        vistos |= {r["email_message_id"] for r in res.data}
+    return vistos
+
+
+def insertar_retiro(fila: dict) -> None:
+    get_client().table("retiros_inversion").insert(fila).execute()

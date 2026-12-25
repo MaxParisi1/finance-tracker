@@ -516,7 +516,7 @@ async def poll_visa_once(bot, chat_id: int) -> bool:
 async def start_gmail_polling(bot, chat_id: int) -> None:
     """Arranca los loops de polling en paralelo."""
     from bot.facturas_poller import LABEL_NAME_FACTURAS, poll_facturas_once
-    from bot.bbva_poller import NOMBRE_POLLER, poll_bbva_once
+    from bot import balanz_poller, bbva_poller
     from bot.tools.cuotas import loop_cuotas
     from bot.tools.recordatorios import loop_recordatorios
     from bot.tools.aviso_resumenes import loop_resumenes
@@ -526,7 +526,8 @@ async def start_gmail_polling(bot, chat_id: int) -> None:
         _loop_poll(bot, chat_id, poll_gmail_once, LABEL_NAME),
         _loop_poll(bot, chat_id, poll_visa_once, LABEL_NAME_VISA),
         _loop_poll(bot, chat_id, poll_facturas_once, LABEL_NAME_FACTURAS),
-        _loop_poll(bot, chat_id, poll_bbva_once, NOMBRE_POLLER),
+        _loop_poll(bot, chat_id, bbva_poller.poll_bbva_once, bbva_poller.NOMBRE_POLLER),
+        _loop_poll(bot, chat_id, balanz_poller.poll_balanz_once, balanz_poller.NOMBRE_POLLER),
         loop_recordatorios(bot, chat_id),
         loop_cuotas(bot, chat_id),
         loop_resumenes(),

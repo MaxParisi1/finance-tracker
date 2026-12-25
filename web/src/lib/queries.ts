@@ -1407,3 +1407,64 @@ export async function getResumenTarjeta(id: string): Promise<{
     devoluciones,
   }
 }
+
+// ──────────────────────────────────────────────
+// Inversiones (Balanz)
+// ──────────────────────────────────────────────
+
+export interface Tenencia {
+  ticker: string
+  descripcion: string
+  cantidad: number
+  /** null si se compró en dólares. */
+  costo_ars: number | null
+  precio: number | null
+  precio_al: string | null
+  valor_ars: number | null
+  vencimiento: string | null
+}
+
+export interface Inversiones {
+  /** Fecha de la foto; null si el bot todavía no calculó ninguna. */
+  fecha: string | null
+  actualizado: string | null
+  tenencias: Tenencia[]
+  /** Últimos 12 meses, del más nuevo al más viejo, solo los que tienen aportes. */
+  aportes: { mes: string; total: number }[]
+}
+
+export async function getInversiones(): Promise<Inversiones> {
+  const supabase = getSupabaseServer()
+  const ahora = ahoraAR()
+  const inicio = new Date(ahora.getFullYear(), ahora.getMonth() - 11, 1)
+  const desde = `${inicio.getFullYear()}-${String(inicio.getMonth() + 1).padStart(2, '0')}-01`
+
+  const [estado, transferencias] = await Promise.all([
+    supabase.from('bot_estado').select('valor, updated_at')
+      .eq('clave', 'inversiones_valuacion').maybeSingle(),
+    supabase.from('transferencias').select('fecha, monto')
+      .eq('estado', 'inversion').gte('fecha', desde).order('fecha', { ascending: false }),
+  ])
+  if (estado.error) throw estado.error
+  if (transferencias.error) throw transferencias.error
+
+  const porMes = new Map<string, number>()
+  for (const t of transferencias.data ?? []) {
+    const mes = String(t.fecha).slice(0, 7)
+    porMes.set(mes, (porMes.get(mes) ?? 0) + Number(t.monto))
+  }
+  const aportes = Array.from(porMes, ([mes, total]) => ({ mes, total }))
+
+  const fecha: string | null = estado.data?.valor?.fecha ?? null
+  if (!fecha) return { fecha: null, actualizado: null, tenencias: [], aportes }
+
+  const { data, error } = await supabase
+    .from('tenencias_diarias')
+    .select('ticker, descripcion, cantidad, costo_ars, precio, precio_al, valor_ars, vencimiento')
+    .eq('fecha', fecha)
+    .order('vencimiento', { ascending: true, nullsFirst: false })
+    .order('ticker')
+  if (error) throw error
+
+  return { fecha, actualizado: estado.data?.updated_at ?? null, tenencias: (data ?? []) as Tenencia[], aportes }
+}

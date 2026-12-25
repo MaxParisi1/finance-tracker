@@ -786,3 +786,68 @@ def resumen_subido(cuenta: str, vencimiento: str) -> bool:
 def cuentas_de_tarjetas() -> list[dict]:
     """Tarjetas con número de cuenta, que es lo que identifica a un resumen."""
     return get_client().table("tarjetas").select("nombre, cuenta").not_.is_("cuenta", "null").execute().data
+
+
+# ──────────────────────────────────────────────
+# Inversiones (migración 022)
+# ──────────────────────────────────────────────
+
+def emails_de_operaciones(message_ids: list[str]) -> set[str]:
+    """De esos mails, cuáles ya tienen sus boletos guardados."""
+    vistos: set[str] = set()
+    for i in range(0, len(message_ids), 100):
+        res = (
+            get_client().table("operaciones_inversion").select("email_message_id")
+            .in_("email_message_id", message_ids[i:i + 100]).execute()
+        )
+        vistos |= {r["email_message_id"] for r in res.data}
+    return vistos
+
+
+def insertar_operaciones(filas: list[dict]) -> None:
+    """Todos los boletos de un mail en un solo pedido: entran todos o ninguno."""
+    get_client().table("operaciones_inversion").insert(filas).execute()
+
+
+def operaciones_del_dia(fecha: str) -> list[dict]:
+    return get_client().table("operaciones_inversion").select("*").eq("fecha", fecha).execute().data
+
+
+def operaciones_inversion() -> list[dict]:
+    """Todas, de la más vieja a la más nueva. De a páginas: Supabase corta en 1000."""
+    filas: list[dict] = []
+    while True:
+        res = (
+            get_client().table("operaciones_inversion").select("*")
+            .order("fecha").order("boleto")
+            .range(len(filas), len(filas) + 999).execute()
+        )
+        filas += res.data
+        if len(res.data) < 1000:
+            return filas
+
+
+def ultimos_precios(tickers: list[str]) -> dict[str, dict]:
+    """El último precio guardado de cada ticker: {ticker: {precio, precio_al}}."""
+    precios = {}
+    for ticker in tickers:
+        res = (
+            get_client().table("tenencias_diarias").select("precio, precio_al")
+            .eq("ticker", ticker).not_.is_("precio", "null")
+            .order("fecha", desc=True).limit(1).execute()
+        )
+        if res.data:
+            precios[ticker] = res.data[0]
+    return precios
+
+
+def guardar_tenencias(fecha: str, filas: list[dict]) -> None:
+    """Reemplaza la foto de ese día. Lo que ya no está en cartera se borra."""
+    tabla = get_client().table("tenencias_diarias")
+    if filas:
+        tabla.upsert(filas, on_conflict="fecha,ticker").execute()
+    vigentes = {f["ticker"] for f in filas}
+    guardadas = get_client().table("tenencias_diarias").select("ticker").eq("fecha", fecha).execute()
+    for sobrante in {r["ticker"] for r in guardadas.data} - vigentes:
+        (get_client().table("tenencias_diarias").delete()
+         .eq("fecha", fecha).eq("ticker", sobrante).execute())

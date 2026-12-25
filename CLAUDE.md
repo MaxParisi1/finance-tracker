@@ -40,6 +40,7 @@ cambiaría.
 | `bot/tools/transferencias.py` | Qué hacer con cada transferencia, según la regla de su CUIL (`reglas_transferencia`). Sin regla, pregunta. Las reglas llevan CUIL de terceros: van en la base, nunca en el repo. |
 | `bot/tools/hipoteca.py` | Cuota de la hipoteca = UVA fijas (`planes_uva`) × UVA del día (`uva.py`, API del BCRA). La registra el día 10; si el usuario corrige una cuota, la siguiente sale de la corregida. |
 | `bot/tools/cuotas.py` | Registra los planes de cuotas al vencer: los fijos por su importe y el seguro de la hipoteca como resto del débito que avisa BBVA (total − cuota). El botón de la web queda de respaldo y comparte la `fuente` para no duplicar. |
+| `bot/balanz_poller.py` + `bot/tools/inversiones.py` | Boletos de Balanz → `operaciones_inversion`, y una foto diaria de la cartera (`tenencias_diarias`) con precios de data912 (bonos y letras cotizan cada 100 nominales). Los fondos comunes no mandan boleto: no están. La web solo muestra, no calcula la tenencia. |
 | `bot/tools/documentos.py` | Identifica un documento suelto: servicio, tipo (factura/comprobante), monto y fecha. De una imagen o un PDF escaneado el modelo de visión solo transcribe el texto; la identificación es la misma. |
 | `bot/tools/conciliacion.py` | Elige a qué factura pendiente corresponde un documento. |
 | `bot/tools/archivado.py` | Orquesta: Drive + fila en `archivos_drive` + gasto + saldar la factura. |
@@ -48,7 +49,7 @@ cambiaría.
 | `bot/db/queries.py` | Todo el acceso a Supabase del bot. |
 | `web/src/lib/queries.ts` | Todo el acceso de lectura de la web. Lo que puede pasar de 1000 filas va por `traerTodo` (Supabase corta ahí sin avisar). |
 | `web/src/lib/fechas.ts` | "Hoy" en hora argentina. En código de servidor nunca `new Date()` para saber el día o el mes: Vercel corre en UTC. |
-| `web/src/lib/nav.ts` | Las cinco secciones del menú y las pestañas de cada una. |
+| `web/src/lib/nav.ts` | Las seis secciones del menú y las pestañas de cada una. |
 | `web/src/app/*/actions.ts` | Server actions (escrituras). |
 | `supabase/migrations/` | Esquema, numerado. Se aplican a mano. |
 

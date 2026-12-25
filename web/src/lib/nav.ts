@@ -1,9 +1,9 @@
 import {
-  BarChart3, CalendarClock, CreditCard, FileText, LayoutDashboard, type LucideIcon,
+  BarChart3, CalendarClock, CreditCard, FileText, LayoutDashboard, TrendingUp, type LucideIcon,
 } from 'lucide-react'
 
 /**
- * Las cinco secciones de la app. Varias agrupan pantallas que antes eran
+ * Las seis secciones de la app. Varias agrupan pantallas que antes eran
  * entradas sueltas del menú (eran nueve); adentro se cambia con pestañas.
  * Las rutas no cambiaron: los links viejos siguen andando.
  */
@@ -43,6 +43,10 @@ export const SECCIONES: Seccion[] = [
       { href: '/analytics', label: 'Este mes' },
       { href: '/historico', label: 'Histórico' },
     ],
+  },
+  {
+    label: 'Inversiones', corto: 'Inversiones', icon: TrendingUp,
+    tabs: [{ href: '/inversiones', label: 'Inversiones' }],
   },
 ]
 

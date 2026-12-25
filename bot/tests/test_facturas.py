@@ -463,6 +463,22 @@ def test_lo_que_no_es_un_boton_de_descarga_se_descarta(html):
 
 
 @pytest.mark.unit
+def test_personal_acepta_el_asunto_nuevo_con_monto_a_pagar():
+    """
+    Bug real: el 23/12/2026 Personal pasó de "El saldo total es $X y vence el D"
+    a "El monto a pagar es $X y vence el D". El cuerpo seguía igual, pero la
+    factura no se registraba y el mail quedaba trabado sin leer.
+    """
+    email = cargar("personal")
+    email["subject"] = "El monto a pagar es $79.482,20 y vence el 05/01/2027"
+    f = parsear_email(email)
+    assert f.servicio == "personal"
+    assert f.identificador == "8100682932410002"
+    assert f.monto == pytest.approx(79482.20)
+    assert f.vencimiento == date(2027, 1, 5)
+
+
+@pytest.mark.unit
 def test_personal_tolera_el_prefijo_fwd_en_el_asunto():
     """Personal parsea desde el asunto, y el reenvío le antepone 'Fwd:'."""
     email = cargar("personal")

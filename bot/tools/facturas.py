@@ -320,14 +320,18 @@ def _urls_factura_personal(email: dict) -> tuple[str, ...]:
     return tuple(dict.fromkeys(_RE_PDF_PERSONAL.findall(fuente)))
 
 
+# Personal cambió la redacción el 23/12/2026: "El saldo total es $X y vence el D"
+# pasó a "El monto a pagar es $X y vence el D". Se aceptan las dos.
+_RE_ASUNTO_PERSONAL = (
+    r"(?:saldo total|monto a pagar) es\s*\$?\s*([\d.,]+)\s*y vence el\s*(\d{2}/\d{2}/\d{4})"
+)
+
+
 def _parse_personal(email: dict) -> FacturaParseada:
     # Personal pone monto y vencimiento en el asunto: es la fuente más estable,
     # inmune a cualquier rediseño del cuerpo del mail.
     asunto = email.get("subject", "")
-    m = _buscar(
-        r"saldo total es\s*\$?\s*([\d.,]+)\s*y vence el\s*(\d{2}/\d{2}/\d{4})",
-        asunto, "saldo y vencimiento en el asunto",
-    )
+    m = _buscar(_RE_ASUNTO_PERSONAL, asunto, "saldo y vencimiento en el asunto")
     ref = _buscar(r"Referente de pago\s*\n\s*(\d{10,20})", email["texto"], "referente de pago")
     # El PDF es un extra: si el link no está, la factura se registra igual y el
     # repaso de los lunes se encarga de reclamar el documento.
@@ -375,7 +379,7 @@ _MARCADORES: dict[str, tuple[str, ...]] = {
     "edenor":          ("total a pagar", "totalapagar", "número de cuenta"),
     "metrogas":        ("número de cliente", "numero de cliente", "período de liquidación"),
     "aysa":            ("factura n", "importe", "cuenta:"),
-    "personal":        ("saldo total es", "referente de pago"),
+    "personal":        ("saldo total es", "monto a pagar es", "referente de pago"),
 }
 
 
@@ -410,7 +414,7 @@ def _es_aviso_personal(email: dict) -> bool:
     con marcadores sigue al parser y, si el formato cambió, alerta.
     """
     asunto = email.get("subject", "").lower()
-    if "saldo total es" in asunto:
+    if "saldo total es" in asunto or "monto a pagar es" in asunto:
         return True
     cuerpo = email.get("texto", "").lower()
     if "vence tu factura" in asunto or "recordatorio de vencimiento" in cuerpo:

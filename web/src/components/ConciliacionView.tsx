@@ -131,13 +131,17 @@ export default function ConciliacionView({ resumen, movimientos, devoluciones, c
   const devueltasAca = movimientos.filter(esDevolucion)
   const devolucionDe = emparejarDevoluciones(percepciones, devoluciones)
 
-  const [marcadas, setMarcadas] = useState<Set<string>>(() => new Set(filas.filter(f => f.marcada).map(f => f.clave)))
-  const [categoria, setCategoria] = useState<Record<string, string>>(
-    () => Object.fromEntries(filas.map(f => [f.clave, f.categoria])),
-  )
-  const [recurrente, setRecurrente] = useState<Record<string, string>>(
-    () => Object.fromEntries(filas.map(f => [f.clave, f.recurrente])),
-  )
+  // Acá va SOLO lo que cambió el usuario; lo demás sale de la fila (la
+  // sugerencia del bot). Bug real: el estado se inicializaba con las filas, pero
+  // al subir un resumen la página se abre 'pendiente' y sin movimientos. Cuando
+  // el bot terminaba, router.refresh() traía las filas y el estado seguía vacío:
+  // los cuatro fijos de la Visa figuraban "Sin gasto fijo" estando sugeridos.
+  const [marcaElegida, setMarcaElegida] = useState<Record<string, boolean>>({})
+  const [categoriaElegida, setCategoriaElegida] = useState<Record<string, string>>({})
+  const [recurrenteElegido, setRecurrenteElegido] = useState<Record<string, string>>({})
+  const marcada = (f: Fila) => marcaElegida[f.clave] ?? f.marcada
+  const categoria = (f: Fila) => categoriaElegida[f.clave] ?? f.categoria
+  const recurrente = (f: Fila) => recurrenteElegido[f.clave] ?? f.recurrente
 
   // El bot procesa el resumen y carga los gastos en segundo plano: mientras
   // haya algo en curso, se vuelve a pedir la página.
@@ -148,30 +152,26 @@ export default function ConciliacionView({ resumen, movimientos, devoluciones, c
     return () => clearInterval(t)
   }, [esperando, router])
 
-  const elegidas = filas.filter(f => marcadas.has(f.clave))
-  const sinCategoria = elegidas.filter(f => f.tipo !== 'bonificacion' && f.tipo !== 'correccion' && !categoria[f.clave])
+  const elegidas = filas.filter(marcada)
+  const sinCategoria = elegidas.filter(f => f.tipo !== 'bonificacion' && f.tipo !== 'correccion' && !categoria(f))
 
-  function alternar(clave: string) {
-    setMarcadas(prev => {
-      const s = new Set(prev)
-      if (s.has(clave)) s.delete(clave)
-      else s.add(clave)
-      return s
-    })
+  /** Lo que ya se mandó a cargar o descartar queda sin tildar, aunque vuelva a revisión. */
+  function destildar(procesadas: Fila[]) {
+    setMarcaElegida(prev => ({ ...prev, ...Object.fromEntries(procesadas.map(f => [f.clave, false])) }))
   }
 
   function cargar() {
     startTransition(async () => {
       const items = elegidas.flatMap(f => f.ids.map(id => ({
         id,
-        categoria: f.tipo === 'bonificacion' || f.tipo === 'correccion' ? '' : categoria[f.clave],
-        recurrente_id: recurrente[f.clave] || null,
+        categoria: f.tipo === 'bonificacion' || f.tipo === 'correccion' ? '' : categoria(f),
+        recurrente_id: recurrente(f) || null,
       })))
       const r = await cargarMovimientosAction(resumen.id, items)
       if ('error' in r) toast.error(r.error)
       else {
         toast.success('Cargando… tarda unos segundos.')
-        setMarcadas(new Set())
+        destildar(elegidas)
         router.refresh()
       }
     })
@@ -182,7 +182,7 @@ export default function ConciliacionView({ resumen, movimientos, devoluciones, c
       const r = await descartarMovimientosAction(resumen.id, elegidas.flatMap(f => f.ids))
       if ('error' in r) toast.error(r.error)
       else {
-        setMarcadas(new Set())
+        destildar(elegidas)
         router.refresh()
       }
     })
@@ -266,8 +266,11 @@ export default function ConciliacionView({ resumen, movimientos, devoluciones, c
                         <input
                           type="checkbox"
                           className="mt-1 h-4 w-4 accent-primary"
-                          checked={marcadas.has(f.clave)}
-                          onChange={() => alternar(f.clave)}
+                          checked={marcada(f)}
+                          onChange={ev => {
+                            const tildada = ev.target.checked
+                            setMarcaElegida(m => ({ ...m, [f.clave]: tildada }))
+                          }}
                         />
                         <span className="min-w-0">
                           <span className="block font-medium text-foreground truncate" title={f.titulo}>{f.titulo}</span>
@@ -283,8 +286,11 @@ export default function ConciliacionView({ resumen, movimientos, devoluciones, c
                       {f.tipo !== 'bonificacion' && f.tipo !== 'correccion' && (
                         <select
                           aria-label="Categoría"
-                          value={categoria[f.clave]}
-                          onChange={ev => setCategoria(c => ({ ...c, [f.clave]: ev.target.value }))}
+                          value={categoria(f)}
+                          onChange={ev => {
+                            const nombre = ev.target.value
+                            setCategoriaElegida(c => ({ ...c, [f.clave]: nombre }))
+                          }}
                           className="h-9 rounded-md border border-input bg-background px-2 text-sm md:w-44"
                         >
                           <option value="">Categoría…</option>
@@ -294,12 +300,12 @@ export default function ConciliacionView({ resumen, movimientos, devoluciones, c
                       {f.tipo === 'consumo' && (
                         <select
                           aria-label="Gasto fijo"
-                          value={recurrente[f.clave]}
+                          value={recurrente(f)}
                           onChange={ev => {
                             const id = ev.target.value
-                            setRecurrente(r => ({ ...r, [f.clave]: id }))
+                            setRecurrenteElegido(r => ({ ...r, [f.clave]: id }))
                             const rec = recurrentes.find(x => x.id === id)
-                            if (rec) setCategoria(c => ({ ...c, [f.clave]: rec.categoria }))
+                            if (rec) setCategoriaElegida(c => ({ ...c, [f.clave]: rec.categoria }))
                           }}
                           className="h-9 rounded-md border border-input bg-background px-2 text-sm md:w-44"
                         >

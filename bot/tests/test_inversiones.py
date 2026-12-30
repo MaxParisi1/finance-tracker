@@ -146,14 +146,14 @@ def test_sin_ningun_precio_no_inventa_un_valor():
 # ── Poller ──
 
 class Entorno:
-    def __init__(self, mails=(), retiros=(), valuada_hace=0, guardadas=(), viejos=()):
+    def __init__(self, mails=(), retiros=(), guardadas=(), viejos=()):
         q, m = "bot.balanz_poller.queries.", "bot.balanz_poller."
         self._p = {
             "buscar": patch(
                 m + "buscar_emails",
                 side_effect=lambda q, _: list(retiros if "Recibiste" in q else mails)),
             "insertar": patch(q + "insertar_operaciones"),
-            "leer": patch(q + "leer_estado", return_value={"epoch": 10_000 - valuada_hace}),
+            "leer": patch(q + "leer_estado", return_value={"epoch": 10_000}),
             "retiro": patch(q + "insertar_retiro"),
             "del_dia": patch(q + "operaciones_del_dia", return_value=list(guardadas)),
             "guardar": patch(q + "guardar_estado"),
@@ -203,11 +203,56 @@ def test_la_carga_historica_no_manda_avisos():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("hace, valua", [(600, False), (3600, True)])
-def test_sin_operaciones_nuevas_valua_una_vez_por_hora(hace, valua):
-    with Entorno(valuada_hace=hace) as env:
+@pytest.mark.parametrize("pedido, resultado, corre", [
+    (None, None, False),
+    ({"id": "p2"}, None, True),
+    ({"id": "p2"}, {"id": "p1", "ok": True}, True),
+    ({"id": "p2"}, {"id": "p2", "ok": False}, False),   # falló: espera otro toque del botón
+])
+def test_cada_pedido_se_atiende_una_sola_vez(pedido, resultado, corre):
+    guardado = {balanz_poller.CLAVE_PEDIDO: pedido, balanz_poller.CLAVE_RESULTADO: resultado}
+    with patch("bot.balanz_poller.queries.leer_estado", side_effect=guardado.get), \
+         patch("bot.balanz_poller.queries.guardar_estado") as guardar, \
+         patch("bot.balanz_poller.poll_balanz_once", new=AsyncMock(return_value=True)) as poll:
+        assert asyncio.run(balanz_poller.atender_pedido(AsyncMock(), 1)) is False
+    assert poll.called is corre
+    if corre:
+        guardar.assert_called_once_with(
+            balanz_poller.CLAVE_RESULTADO, {"id": "p2", "ok": True, "sin_leer": 0})
+    else:
+        guardar.assert_not_called()
+
+
+@pytest.mark.unit
+def test_un_pedido_que_explota_queda_respondido_con_error():
+    """Si no, la web se quedaría esperando y el bot reintentando para siempre."""
+    with patch("bot.balanz_poller.queries.leer_estado",
+               side_effect={balanz_poller.CLAVE_PEDIDO: {"id": "p1"}}.get), \
+         patch("bot.balanz_poller.queries.guardar_estado") as guardar, \
+         patch("bot.balanz_poller.poll_balanz_once", new=AsyncMock(side_effect=RuntimeError("x"))):
+        asyncio.run(balanz_poller.atender_pedido(AsyncMock(), 1))
+    assert guardar.call_args.args[1] == {"id": "p1", "ok": False, "sin_leer": 0}
+
+
+@pytest.mark.unit
+def test_el_pedido_informa_los_mails_que_no_se_pudieron_leer():
+    async def poll(bot, chat_id):
+        balanz_poller.estado.anotar_atascado(balanz_poller.NOMBRE_POLLER, {"id": "m1"}, "x")
+        return True
+
+    with patch("bot.balanz_poller.queries.leer_estado",
+               side_effect={balanz_poller.CLAVE_PEDIDO: {"id": "p1"}}.get), \
+         patch("bot.balanz_poller.queries.guardar_estado") as guardar, \
+         patch("bot.balanz_poller.poll_balanz_once", side_effect=poll):
+        asyncio.run(balanz_poller.atender_pedido(AsyncMock(), 1))
+    assert guardar.call_args.args[1]["sin_leer"] == 1
+
+
+@pytest.mark.unit
+def test_sin_operaciones_nuevas_igual_actualiza_los_precios():
+    with Entorno() as env:
         asyncio.run(balanz_poller.poll_balanz_once(AsyncMock(), 1))
-    assert env.cartera.called is valua
+    env.cartera.assert_called_once()
 
 
 @pytest.mark.unit
@@ -224,7 +269,7 @@ def test_precios_viejos(precio_al, viejo):
 
 @pytest.mark.unit
 def test_si_faltan_precios_avisa():
-    with Entorno(valuada_hace=3600, viejos=["TZXM7"]) as env:
+    with Entorno(viejos=["TZXM7"]) as env:
         asyncio.run(balanz_poller.poll_balanz_once(AsyncMock(), 1))
     assert env.alerta.call_args.kwargs["contexto"]["Títulos"] == "TZXM7"
 

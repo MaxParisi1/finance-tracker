@@ -1,5 +1,6 @@
 """
-Despierta el ciclo de resúmenes cuando la base avisa que hay trabajo.
+Despierta al bot cuando la base avisa que la web dejó trabajo: resúmenes de
+tarjeta y, por la misma conexión, los pedidos de actualizar inversiones (024).
 
 La web y el bot no tienen API entre ellos. Antes el bot preguntaba cada 10
 segundos si había algo (~17.000 consultas por día para algo que pasa una vez
@@ -25,7 +26,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from time import monotonic
 from typing import Any
 
@@ -54,26 +55,37 @@ VIDA_SANA = 60
 TIMEOUT_SQL = 20
 
 Conectar = Callable[[], Awaitable[Any]]
+# Trabajo extra de cada ciclo; devuelve True si hay que reintentar pronto.
+Tarea = Callable[[], Awaitable[bool]]
 
 
-async def loop_resumenes() -> None:
+async def loop_resumenes(otras: Sequence[Tarea] = ()) -> None:
     """Punto de entrada que arranca el bot: escucha avisos, o el poller si se pidió rollback."""
     url = os.environ.get("SUPABASE_DB_URL", "").strip()
     if os.environ.get("RESUMENES_MODO", "").strip().lower() == "poll":
         logger.info("Resúmenes en modo poller (RESUMENES_MODO=poll)")
-        await resumenes.loop_resumenes()
+        await _sin_escucha(otras)
         return
     if not url:
         logger.warning("Falta SUPABASE_DB_URL: los resúmenes vuelven al poller de %ds", resumenes.INTERVALO)
-        await resumenes.loop_resumenes()
+        await _sin_escucha(otras)
         return
     try:
         import psycopg  # noqa: F401
     except ImportError:
         logger.warning("Falta psycopg (pip install -r requirements.txt): los resúmenes vuelven al poller")
-        await resumenes.loop_resumenes()
+        await _sin_escucha(otras)
         return
-    await escuchar(lambda: _conectar(url))
+    await escuchar(lambda: _conectar(url), otras)
+
+
+async def _sin_escucha(otras: Sequence[Tarea]) -> None:
+    async def barrer() -> None:
+        while otras:
+            await _correr_otras(otras)
+            await asyncio.sleep(REINTENTO_CICLO)
+
+    await asyncio.gather(resumenes.loop_resumenes(), barrer())
 
 
 async def _conectar(url: str) -> Any:
@@ -95,7 +107,7 @@ async def _conectar(url: str) -> Any:
     )
 
 
-async def escuchar(conectar: Conectar) -> None:
+async def escuchar(conectar: Conectar, otras: Sequence[Tarea] = ()) -> None:
     espera = REINTENTO_MIN
     while True:
         try:
@@ -103,7 +115,7 @@ async def escuchar(conectar: Conectar) -> None:
                 await asyncio.wait_for(conn.execute(f"LISTEN {CANAL}"), TIMEOUT_SQL)
                 logger.info("Escuchando avisos de resúmenes (barrido cada %ds)", BARRIDO)
                 conectado = monotonic()
-                fallo = await _ciclo()
+                fallo = await _ciclo(otras)
                 while True:
                     if conectado is not None and monotonic() - conectado >= VIDA_SANA:
                         espera, conectado = REINTENTO_MIN, None
@@ -111,11 +123,11 @@ async def escuchar(conectar: Conectar) -> None:
                         await _esperar_silencio(conn)
                     else:
                         await asyncio.wait_for(conn.execute("SELECT 1"), TIMEOUT_SQL)
-                    fallo = await _ciclo()
+                    fallo = await _ciclo(otras)
         except Exception:
             logger.exception("Se cortó la escucha de resúmenes; reintento en %ds", espera)
         # Mientras no hay escucha, que nada quede colgado.
-        await _ciclo()
+        await _ciclo(otras)
         await asyncio.sleep(espera)
         espera = min(espera * 2, REINTENTO_MAX)
 
@@ -136,10 +148,22 @@ async def _esperar_silencio(conn: Any) -> None:
             return
 
 
-async def _ciclo() -> bool:
+async def _ciclo(otras: Sequence[Tarea] = ()) -> bool:
     """Corre el ciclo; True si hay que reintentar pronto."""
     try:
-        return bool(await asyncio.to_thread(resumenes.procesar_ciclo))
+        fallo = bool(await asyncio.to_thread(resumenes.procesar_ciclo))
     except Exception:
         logger.exception("Error en el ciclo de resúmenes")
-        return True
+        fallo = True
+    return await _correr_otras(otras) or fallo
+
+
+async def _correr_otras(otras: Sequence[Tarea]) -> bool:
+    fallo = False
+    for tarea in otras:
+        try:
+            fallo = await tarea() or fallo
+        except Exception:
+            logger.exception("Error en una tarea pedida desde la web")
+            fallo = True
+    return fallo

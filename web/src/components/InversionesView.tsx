@@ -49,7 +49,7 @@ function Seccion({ titulo, children }: { titulo: string; children: React.ReactNo
 
 export default function InversionesView({
   fecha, actualizado, tenencias, aportes, hoy,
-}: Inversiones & { hoy: string }) {
+}: Omit<Inversiones, 'pedido'> & { hoy: string }) {
   // Las que tienen costo y precio: un total que mezcle las demás daría una ganancia falsa.
   const comparables = tenencias.filter(
     (t): t is Tenencia & { costo_ars: number; valor_ars: number } =>
@@ -62,6 +62,8 @@ export default function InversionesView({
   const sinCosto = tenencias.filter(t => t.costo_ars == null).map(t => t.ticker)
   const precioViejo = tenencias.filter(t => t.precio_al && t.precio_al !== fecha).map(t => t.ticker)
   const neto = aportes.reduce((s, a) => s + a.aportado - a.retirado, 0)
+  // La foto se saca a pedido: si no es de hoy, los importes tampoco.
+  const deHoy = fecha === hoy
   const vencimientos = tenencias.filter(
     (t): t is Tenencia & { vencimiento: string } => t.vencimiento != null && t.vencimiento >= hoy,
   )
@@ -70,13 +72,13 @@ export default function InversionesView({
     <div className="space-y-6">
       {tenencias.length === 0 ? (
         <div className="rounded-xl border border-border bg-card px-4 py-8 text-center text-sm text-muted-foreground">
-          {fecha ? 'No tenés títulos en cartera.' : 'El bot todavía no leyó los boletos de Balanz.'}
+          {fecha ? 'No tenés títulos en cartera.' : 'Todavía no se leyeron los boletos de Balanz. Tocá Actualizar.'}
         </div>
       ) : (
         <>
           <div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Tarjeta titulo="Vale hoy">
+              <Tarjeta titulo={deHoy || !fecha ? 'Vale hoy' : `Valía el ${formatDate(fecha)}`}>
                 <p className="font-display text-2xl text-foreground mt-1 tabular">{formatARS(valor)}</p>
               </Tarjeta>
               <Tarjeta titulo="Pagaste">
@@ -132,7 +134,7 @@ export default function InversionesView({
                     <div>
                       <p className="text-sm font-medium text-foreground tabular">{formatDate(t.vencimiento)}</p>
                       <p className="text-xs text-muted-foreground">
-                        {t.ticker}{t.valor_ars != null && ` · hoy vale ${formatARS(t.valor_ars)}`}
+                        {t.ticker}{t.valor_ars != null && ` · ${deHoy ? 'hoy vale' : 'valía'} ${formatARS(t.valor_ars)}`}
                       </p>
                     </div>
                     <Badge variant={dias <= 7 ? 'warning' : 'secondary'}>{falta(dias)}</Badge>

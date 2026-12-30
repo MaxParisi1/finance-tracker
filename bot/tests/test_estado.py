@@ -58,3 +58,41 @@ def test_si_la_base_falla_el_poller_sigue():
     estado.empezar_ciclo("Facturas")
     with patch.object(estado.queries, "guardar_estado", side_effect=RuntimeError("caída")):
         assert estado.cerrar_ciclo("Facturas", False) is False
+
+
+def _ciclo(ok, intervalo):
+    """Una vuelta de _loop_poll: qué guardó y cuánto espera hasta la siguiente."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from bot import gmail_poller
+
+    esperas = []
+
+    async def dormir(seg):
+        esperas.append(seg)
+        raise asyncio.CancelledError
+
+    with patch.object(estado.queries, "guardar_estado") as guardar, \
+         patch.object(gmail_poller.asyncio, "sleep", side_effect=dormir):
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(gmail_poller._loop_poll(
+                AsyncMock(), 1, AsyncMock(return_value=ok), "BBVA", *intervalo))
+    return guardar.call_args.args[1], esperas[0]
+
+
+@pytest.mark.unit
+def test_un_poller_espaciado_avisa_cada_cuanto_corre():
+    """Sin eso la web lo marcaría caído a los 45 minutos."""
+    assert _ciclo(True, [10800]) == ({"ok": True, "atascados": [], "cada_min": 180}, 10800)
+
+
+@pytest.mark.unit
+def test_un_poller_espaciado_que_falla_no_espera_tres_horas():
+    valor, espera = _ciclo(False, [10800])
+    assert (valor["ok"], espera) == (False, 900)
+
+
+@pytest.mark.unit
+def test_los_pollers_comunes_siguen_cada_15_minutos():
+    assert _ciclo(True, []) == ({"ok": True, "atascados": []}, 900)

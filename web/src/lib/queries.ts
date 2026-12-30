@@ -1231,10 +1231,13 @@ export async function getPendientes(): Promise<Pendiente[]> {
   // ── El bot: si corre, y qué mails dejó sin procesar ──
   for (const fila of estado.data ?? []) {
     const etiqueta = String(fila.clave).replace('poller:', '')
-    const valor = (fila.valor ?? {}) as { ok?: boolean; atascados?: { asunto?: string; motivo?: string }[] }
+    const valor = (fila.valor ?? {}) as {
+      ok?: boolean; atascados?: { asunto?: string; motivo?: string }[]; cada_min?: number
+    }
     const minutos = Math.round((Date.now() - new Date(fila.updated_at).getTime()) / 60000)
 
-    if (minutos > MINUTOS_BOT_CAIDO) {
+    // Los que corren más espaciados dicen cada cuánto (`cada_min`).
+    if (minutos > Math.max(MINUTOS_BOT_CAIDO, (valor.cada_min ?? 0) + 30)) {
       const hace = minutos >= 120 ? `${Math.round(minutos / 60)} horas` : `${minutos} minutos`
       urgentes.push({
         tono: 'urgente',
@@ -1430,7 +1433,17 @@ export interface AporteMes {
   retirado: number
 }
 
+export interface PedidoInversiones {
+  estado: 'listo' | 'esperando' | 'sin_respuesta' | 'error'
+  /** Mails de Balanz que el bot no pudo leer en la última actualización. */
+  sinLeer: number
+}
+
+// Una actualización tarda segundos; pasado esto se deja de esperar en pantalla.
+const ESPERA_PEDIDO_MS = 90_000
+
 export interface Inversiones {
+  pedido: PedidoInversiones
   /** Fecha de la foto; null si el bot todavía no calculó ninguna. */
   fecha: string | null
   actualizado: string | null
@@ -1439,20 +1452,32 @@ export interface Inversiones {
   aportes: AporteMes[]
 }
 
+function estadoPedido(filas: { clave: string; valor: unknown; updated_at: string }[]): PedidoInversiones {
+  const pedido = filas.find(f => f.clave === 'inversiones_pedido')
+  const resultado = filas.find(f => f.clave === 'inversiones_resultado')?.valor as
+    { id?: string; ok?: boolean; sin_leer?: number } | undefined
+  if (!pedido) return { estado: 'listo', sinLeer: 0 }
+
+  if (resultado?.id !== (pedido.valor as { id?: string }).id) {
+    const hace = Date.now() - new Date(pedido.updated_at).getTime()
+    return { estado: hace < ESPERA_PEDIDO_MS ? 'esperando' : 'sin_respuesta', sinLeer: 0 }
+  }
+  return { estado: resultado?.ok ? 'listo' : 'error', sinLeer: resultado?.sin_leer ?? 0 }
+}
+
 export async function getInversiones(): Promise<Inversiones> {
   const supabase = getSupabaseServer()
   const ahora = ahoraAR()
   const inicio = new Date(ahora.getFullYear(), ahora.getMonth() - 11, 1)
   const desde = `${inicio.getFullYear()}-${String(inicio.getMonth() + 1).padStart(2, '0')}-01`
 
-  const [estado, transferencias, retiros] = await Promise.all([
-    supabase.from('bot_estado').select('valor, updated_at')
-      .eq('clave', 'inversiones_valuacion').maybeSingle(),
+  const [estados, transferencias, retiros] = await Promise.all([
+    supabase.from('bot_estado').select('clave, valor, updated_at').like('clave', 'inversiones_%'),
     supabase.from('transferencias').select('fecha, monto')
       .eq('estado', 'inversion').gte('fecha', desde),
     supabase.from('retiros_inversion').select('fecha, monto').gte('fecha', desde),
   ])
-  if (estado.error) throw estado.error
+  if (estados.error) throw estados.error
   if (transferencias.error) throw transferencias.error
   if (retiros.error) throw retiros.error
 
@@ -1468,8 +1493,10 @@ export async function getInversiones(): Promise<Inversiones> {
   sumar(retiros.data ?? [], 'retirado')
   const aportes = Array.from(porMes.values()).sort((a, b) => b.mes.localeCompare(a.mes))
 
-  const fecha: string | null = estado.data?.valor?.fecha ?? null
-  if (!fecha) return { fecha: null, actualizado: null, tenencias: [], aportes }
+  const pedido = estadoPedido(estados.data ?? [])
+  const valuacion = estados.data?.find(e => e.clave === 'inversiones_valuacion')
+  const fecha: string | null = valuacion?.valor?.fecha ?? null
+  if (!fecha) return { pedido, fecha: null, actualizado: null, tenencias: [], aportes }
 
   const { data, error } = await supabase
     .from('tenencias_diarias')
@@ -1479,5 +1506,7 @@ export async function getInversiones(): Promise<Inversiones> {
     .order('ticker')
   if (error) throw error
 
-  return { fecha, actualizado: estado.data?.updated_at ?? null, tenencias: (data ?? []) as Tenencia[], aportes }
+  return {
+    pedido, fecha, actualizado: valuacion?.updated_at ?? null, tenencias: (data ?? []) as Tenencia[], aportes,
+  }
 }

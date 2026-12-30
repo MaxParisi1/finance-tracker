@@ -1,9 +1,12 @@
 """
-Boletos de Balanz → operaciones, y la foto diaria de la cartera.
+Boletos de Balanz → operaciones, y la foto de la cartera.
 
 Igual que el de BBVA, no usa etiquetas ni "no leído": lo ya procesado se sabe
 por la base. A diferencia de aquel, no tiene fecha de corte: la cartera sale de
 sumar todas las operaciones desde el primer boleto.
+
+Corre a pedido, con el botón Actualizar de la web (`atender_pedido`): no hace
+falta más seguido, porque cada corrida se pone al día con todo lo anterior.
 """
 
 import asyncio
@@ -26,7 +29,8 @@ logger = logging.getLogger(__name__)
 NOMBRE_POLLER = "Balanz"
 CLAVE_VALUACION = "inversiones_valuacion"
 CLAVE_REPETIDOS = "balanz_mails_repetidos"
-SEGUNDOS_ENTRE_VALUACIONES = 3600
+CLAVE_PEDIDO = "inversiones_pedido"
+CLAVE_RESULTADO = "inversiones_resultado"
 DIAS_AVISO = 7      # más vieja que esto es carga histórica: no se avisa
 
 # Los retiros no los avisa Balanz sino BBVA, cuando la plata entra a la cuenta.
@@ -92,11 +96,6 @@ def actualizar_cartera(hoy: date) -> list[str]:
     return inversiones.precios_viejos(filas, hoy)
 
 
-def _toca_valuar() -> bool:
-    ultima = queries.leer_estado(CLAVE_VALUACION) or {}
-    return time.time() - ultima.get("epoch", 0) >= SEGUNDOS_ENTRE_VALUACIONES
-
-
 async def _revisar_retiros(bot, chat_id: int, hoy: date) -> None:
     for email in await asyncio.to_thread(buscar_emails, _Q_RETIROS, queries.emails_de_retiros):
         try:
@@ -129,7 +128,6 @@ async def poll_balanz_once(bot, chat_id: int) -> bool:
         logger.exception("No pude buscar los boletos de Balanz")
         return False
 
-    hubo_nuevas = False
     for email in emails:
         try:
             ops = inversiones.parsear_boletos(email["html"])
@@ -142,7 +140,6 @@ async def poll_balanz_once(bot, chat_id: int) -> bool:
             continue
         if not nuevas:
             continue
-        hubo_nuevas = True
         if (hoy - ops[0].fecha).days <= DIAS_AVISO:
             try:
                 await bot.send_message(chat_id=chat_id, text=_texto(nuevas), parse_mode="Markdown")
@@ -150,13 +147,12 @@ async def poll_balanz_once(bot, chat_id: int) -> bool:
                 logger.exception("Guardé las operaciones pero no pude avisarlo")
 
     try:
-        if hubo_nuevas or await asyncio.to_thread(_toca_valuar):
-            viejos = await asyncio.to_thread(actualizar_cartera, hoy)
-            if viejos:
-                await alertar_error(
-                    bot, chat_id, titulo="Sin precio al día para tus inversiones",
-                    contexto={"Títulos": ", ".join(viejos), "Fuente": "data912"},
-                    clave="balanz:precios")
+        viejos = await asyncio.to_thread(actualizar_cartera, hoy)
+        if viejos:
+            await alertar_error(
+                bot, chat_id, titulo="Sin precio al día para tus inversiones",
+                contexto={"Títulos": ", ".join(viejos), "Fuente": "data912"},
+                clave="balanz:precios")
     except Exception:
         logger.exception("No pude actualizar la cartera")
         return False
@@ -167,3 +163,28 @@ async def poll_balanz_once(bot, chat_id: int) -> bool:
         logger.exception("No pude buscar los retiros de Balanz")
         return False
     return True
+
+
+async def atender_pedido(bot, chat_id: int) -> bool:
+    """
+    Actualiza las inversiones si la web lo pidió y todavía no se hizo.
+
+    Devuelve False: si falla no se reintenta solo, porque la web lo muestra y el
+    botón sigue ahí.
+    """
+    pedido = await asyncio.to_thread(queries.leer_estado, CLAVE_PEDIDO)
+    if not pedido:
+        return False
+    resultado = await asyncio.to_thread(queries.leer_estado, CLAVE_RESULTADO) or {}
+    if resultado.get("id") == pedido["id"]:
+        return False
+
+    estado.empezar_ciclo(NOMBRE_POLLER)
+    try:
+        ok = await poll_balanz_once(bot, chat_id)
+    except Exception:
+        logger.exception("Error inesperado al actualizar las inversiones")
+        ok = False
+    await asyncio.to_thread(queries.guardar_estado, CLAVE_RESULTADO, {
+        "id": pedido["id"], "ok": ok, "sin_leer": len(estado.atascados(NOMBRE_POLLER))})
+    return False

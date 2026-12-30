@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "CLAVE_RECORDATORIO", "leer", "guardar",
-    "empezar_ciclo", "anotar_atascado", "cerrar_ciclo",
+    "empezar_ciclo", "anotar_atascado", "atascados", "cerrar_ciclo",
 ]
 
 CLAVE_RECORDATORIO = "recordatorio_diario"
@@ -62,6 +62,19 @@ def anotar_atascado(etiqueta: str, email: dict, motivo: str) -> None:
     })
 
 
-def cerrar_ciclo(etiqueta: str, ok: bool) -> bool:
-    """Persiste cómo terminó el ciclo. `ok` False = no se pudo ni consultar Gmail."""
-    return guardar(f"poller:{etiqueta}", {"ok": ok, "atascados": _atascados.get(etiqueta, [])})
+def atascados(etiqueta: str) -> list[dict]:
+    """Mails que el ciclo en curso dejó sin leer."""
+    return list(_atascados.get(etiqueta, []))
+
+
+def cerrar_ciclo(etiqueta: str, ok: bool, cada_min: int | None = None) -> bool:
+    """
+    Persiste cómo terminó el ciclo. `ok` False = no se pudo ni consultar Gmail.
+
+    `cada_min` va en los que corren más espaciados que el resto: sin eso la web
+    los daría por caídos entre un ciclo y otro.
+    """
+    valor = {"ok": ok, "atascados": atascados(etiqueta)}
+    if cada_min is not None:
+        valor["cada_min"] = cada_min
+    return guardar(f"poller:{etiqueta}", valor)

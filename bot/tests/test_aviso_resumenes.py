@@ -190,7 +190,7 @@ def test_rollback_o_sin_url_vuelve_al_poller_viejo(entorno):
     async def poller():
         llamadas.append("poll")
 
-    async def escuchar(_):
+    async def escuchar(*_):
         llamadas.append("escucha")
 
     with patch.dict("os.environ", entorno, clear=False), \
@@ -203,7 +203,7 @@ def test_rollback_o_sin_url_vuelve_al_poller_viejo(entorno):
 def test_con_url_y_sin_rollback_escucha():
     llamadas = []
 
-    async def escuchar(_):
+    async def escuchar(*_):
         llamadas.append("escucha")
 
     with patch.dict("os.environ", {"SUPABASE_DB_URL": "postgresql://x"}, clear=False), \
@@ -275,3 +275,39 @@ def _conectar_una(conn):
         return conn
 
     return conectar
+
+
+def test_las_tareas_de_la_web_corren_en_cada_ciclo_y_un_error_no_corta_la_escucha():
+    """El pedido de inversiones comparte la conexión: no puede tumbar a los resúmenes."""
+    hechas = []
+
+    async def rota():
+        raise RuntimeError("Gmail 500")
+
+    async def sana():
+        hechas.append(1)
+        return False
+
+    conn = ConexionFalsa(["aviso", "nada"])
+    with patch.object(aviso.resumenes, "procesar_ciclo", return_value=False):
+        with pytest.raises(Fin):
+            asyncio.run(aviso.escuchar(_conectar_una(conn), [rota, sana]))
+    assert hechas == [1, 1]
+    assert conn.timeouts[0] == aviso.REINTENTO_CICLO
+
+
+def test_sin_escucha_las_tareas_igual_se_barren():
+    hechas = []
+
+    async def tarea():
+        hechas.append(1)
+        raise Fin()
+
+    async def poller():
+        await asyncio.Event().wait()
+
+    with patch.dict("os.environ", {"RESUMENES_MODO": "poll"}), \
+         patch.object(aviso.resumenes, "loop_resumenes", side_effect=poller):
+        with pytest.raises(Fin):
+            asyncio.run(aviso.loop_resumenes([tarea]))
+    assert hechas == [1]

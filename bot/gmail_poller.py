@@ -26,6 +26,8 @@ from bot.tools import recurrentes_matcher as matcher
 logger = logging.getLogger(__name__)
 
 POLL_INTERVAL = 900  # 15 minutos
+# Transferencias y resúmenes son pocos por mes: no hace falta enterarse en el momento.
+BBVA_INTERVAL = 3 * 60 * 60
 
 # Ciclos consecutivos fallidos (fetch de Gmail) antes de auto-alertar por Telegram.
 ALERT_THRESHOLD = 3  # ~45 min de caída sostenida
@@ -527,11 +529,11 @@ async def start_gmail_polling(bot, chat_id: int) -> None:
         _loop_poll(bot, chat_id, poll_gmail_once, LABEL_NAME),
         _loop_poll(bot, chat_id, poll_visa_once, LABEL_NAME_VISA),
         _loop_poll(bot, chat_id, poll_facturas_once, LABEL_NAME_FACTURAS),
-        _loop_poll(bot, chat_id, bbva_poller.poll_bbva_once, bbva_poller.NOMBRE_POLLER),
-        _loop_poll(bot, chat_id, balanz_poller.poll_balanz_once, balanz_poller.NOMBRE_POLLER),
+        _loop_poll(bot, chat_id, bbva_poller.poll_bbva_once, bbva_poller.NOMBRE_POLLER,
+                   BBVA_INTERVAL),
         loop_recordatorios(bot, chat_id),
         loop_cuotas(bot, chat_id),
-        loop_resumenes(),
+        loop_resumenes([lambda: balanz_poller.atender_pedido(bot, chat_id)]),
         loop_backup(bot, chat_id),
     )
 
@@ -544,13 +546,15 @@ async def _safe_alert(bot, chat_id: int, texto: str) -> None:
         logger.exception("No pude enviar alerta de estado del poller")
 
 
-async def _loop_poll(bot, chat_id: int, poll_fn, nombre: str) -> None:
+async def _loop_poll(bot, chat_id: int, poll_fn, nombre: str, intervalo: int = POLL_INTERVAL) -> None:
     """
-    Corre poll_fn en loop. Cuenta ciclos consecutivos fallidos y auto-alerta por
-    Telegram al superar ALERT_THRESHOLD (dead-man's switch), avisando también al recuperar.
+    Corre poll_fn en loop, cada `intervalo`; si falla reintenta a los POLL_INTERVAL.
+    Cuenta ciclos consecutivos fallidos y auto-alerta por Telegram al superar
+    ALERT_THRESHOLD (dead-man's switch), avisando también al recuperar.
     """
     fallos = 0
     alertado = False
+    cada_min = intervalo // 60 if intervalo != POLL_INTERVAL else None
     while True:
         estado.empezar_ciclo(nombre)
         try:
@@ -559,7 +563,7 @@ async def _loop_poll(bot, chat_id: int, poll_fn, nombre: str) -> None:
             logger.exception("Error inesperado en poller %s", nombre)
             ok = False
         # Para la bandeja de la web: salud del poller y mails que dejó pendientes.
-        await asyncio.to_thread(estado.cerrar_ciclo, nombre, ok)
+        await asyncio.to_thread(estado.cerrar_ciclo, nombre, ok, cada_min)
 
         if ok:
             if alertado:
@@ -577,4 +581,4 @@ async def _loop_poll(bot, chat_id: int, poll_fn, nombre: str) -> None:
                 )
                 alertado = True
 
-        await asyncio.sleep(POLL_INTERVAL)
+        await asyncio.sleep(intervalo if ok else POLL_INTERVAL)

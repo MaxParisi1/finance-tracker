@@ -520,6 +520,7 @@ async def start_gmail_polling(bot, chat_id: int) -> None:
     from bot.tools.cuotas import loop_cuotas
     from bot.tools.recordatorios import loop_recordatorios
     from bot.tools.aviso_resumenes import loop_resumenes
+    from bot.tools.backup import loop_backup
 
     logger.info("Gmail pollers iniciados (intervalo: %ds)", POLL_INTERVAL)
     await asyncio.gather(
@@ -531,6 +532,7 @@ async def start_gmail_polling(bot, chat_id: int) -> None:
         loop_recordatorios(bot, chat_id),
         loop_cuotas(bot, chat_id),
         loop_resumenes(),
+        loop_backup(bot, chat_id),
     )
 
 

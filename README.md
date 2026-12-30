@@ -121,6 +121,27 @@ sudo systemctl start finance-bot     # iniciar
 
 ---
 
+### Copia de seguridad
+
+El plan gratis de Supabase no hace backups. El bot arma uno por día, desde las
+4:00, y lo sube a la carpeta privada **Copias de seguridad** de Google Drive.
+Quedan los últimos 30 días y la primera copia de cada mes. Si falla, avisa por
+Telegram y reintenta cada media hora.
+
+Para recuperarla en una base nueva y vacía de Supabase:
+
+1. Bajar el ZIP de Drive y descomprimirlo.
+2. Aplicar en orden los `.sql` de `migraciones/`, salvo los `.down.sql`.
+3. Cargar los datos (se niega si la base ya tiene gastos):
+
+   ```bash
+   PYTHONPATH=. bot/.venv/bin/python bot/restaurar_backup.py copia.zip "postgresql://..."
+   ```
+
+4. Subir los PDF de `archivos/` al bucket `resumenes`, con la misma ruta.
+
+---
+
 ### Deployar cambios en la web
 
 La web se deploya automáticamente en Vercel al hacer push a `main`.

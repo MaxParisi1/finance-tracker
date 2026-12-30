@@ -216,6 +216,39 @@ class DriveManager:
         logger.info("Archivo subido a Drive: %s (id=%s)", filename, result["file_id"])
         return result
 
+    def carpeta_privada(self, nombre: str) -> str:
+        """
+        ID de una carpeta en "Mi unidad" que solo ve el dueño; la crea si no está.
+
+        Va fuera de la raíz de comprobantes, que está compartida por enlace: lo
+        que se crea ahí adentro queda público. Si alguien compartió esta, falla.
+        """
+        carpeta = self._get_or_create_folder(nombre, "root")
+        permisos = self._service.files().get(
+            fileId=carpeta, fields="permissions(role)").execute().get("permissions", [])
+        if [p["role"] for p in permisos] != ["owner"]:
+            raise RuntimeError(f"La carpeta «{nombre}» de Drive está compartida: no subo nada ahí")
+        return carpeta
+
+    def listar_archivos(self, folder_id: str) -> list[dict]:
+        """Archivos (no carpetas) de una carpeta: [{"id", "name"}]."""
+        archivos: list[dict] = []
+        pagina = None
+        while True:
+            res = self._service.files().list(
+                q=(f"'{folder_id}' in parents and trashed=false and "
+                   f"mimeType!='application/vnd.google-apps.folder'"),
+                fields="nextPageToken, files(id, name)", spaces="drive", pageToken=pagina,
+            ).execute()
+            archivos += res.get("files", [])
+            pagina = res.get("nextPageToken")
+            if not pagina:
+                return archivos
+
+    def mandar_a_papelera(self, file_id: str) -> None:
+        """A la papelera, no borrado definitivo: Drive lo guarda 30 días más."""
+        self._service.files().update(fileId=file_id, body={"trashed": True}).execute()
+
     def generate_filename(
         self,
         fecha: date,
